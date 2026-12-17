@@ -89,6 +89,15 @@ Rectangle {
                 wrapMode: Text.Wrap
             }
             Text {
+                objectName: "expiry"
+                width: parent.width
+                visible: !!root.post.expires
+                text: "Disappears " + (root.post.expires || "")
+                color: "#d9e4c6"
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+            }
+            Text {
                 width: parent.width
                 visible: text.length > 0
                 text: root.post.note || ""

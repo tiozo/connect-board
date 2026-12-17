@@ -4,6 +4,7 @@
 #include "PostListModel.h"
 
 #include <QObject>
+#include <QTimer>
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
@@ -71,6 +72,7 @@ private:
     void handleMediaReady(const QString& postId, const QString& contentType, const QString& dataUrl);
     void handlePostDetail(const QString& postId, const QVariantMap& post);
     void removePost(const QString& postId);
+    void removeExpired();
     void updatePost(const QString& postId, const std::function<void(QVariantMap&)>& updater);
     void requestPage(const QString& cursor);
     void finishLoading();
@@ -82,6 +84,7 @@ private:
     ApiClient* api_ = nullptr;
     const Feed feed_;
     PostListModel posts_;
+    QTimer expiryTimer_;
     int current_ = -1;
     bool loading_ = false;
     bool replacing_ = false;

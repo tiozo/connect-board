@@ -3,6 +3,7 @@
 
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QHash>
@@ -45,6 +46,13 @@ struct DemoPost {
     int media = 0;
     int art = 0;
 };
+
+// The fixtures have fixed dates, so once those are a day old they get a later expiry.
+QString expiresAt(const DemoPost& post)
+{
+    const QDateTime real = QDateTime::fromString(post.createdAt, Qt::ISODate).addDays(1);
+    return std::max(real, QDateTime::currentDateTimeUtc().addSecs(3600)).toUTC().toString(Qt::ISODate);
+}
 
 QByteArray sampleGifBytes()
 {
@@ -369,6 +377,7 @@ private:
                 item.insert(QStringLiteral("id"), post.id);
                 item.insert(QStringLiteral("recipient"), accountSummary(post.senderId, post.senderName));
                 item.insert(QStringLiteral("createdAt"), post.createdAt);
+                item.insert(QStringLiteral("expiresAt"), expiresAt(post));
                 item.insert(QStringLiteral("notePreview"), post.previewText);
                 item.insert(QStringLiteral("media"), mediaValue(post));
                 items.append(item);
@@ -384,6 +393,7 @@ private:
                 item.insert(QStringLiteral("id"), post.id);
                 item.insert(QStringLiteral("sender"), accountSummary(post.senderId, post.senderName));
                 item.insert(QStringLiteral("createdAt"), post.createdAt);
+                item.insert(QStringLiteral("expiresAt"), expiresAt(post));
                 item.insert(QStringLiteral("notePreview"), post.previewText);
                 item.insert(QStringLiteral("media"), mediaValue(post));
                 items.append(item);
@@ -430,6 +440,7 @@ private:
                 detail.insert(QStringLiteral("recipient"), sent ? person : alice);
                 detail.insert(QStringLiteral("note"), sent ? post->previewText : post->fullNote);
                 detail.insert(QStringLiteral("createdAt"), post->createdAt);
+                detail.insert(QStringLiteral("expiresAt"), expiresAt(*post));
                 detail.insert(QStringLiteral("media"), mediaValue(*post));
                 send(socket, 200, QJsonDocument(detail).toJson(QJsonDocument::Compact));
             }

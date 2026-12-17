@@ -2,6 +2,8 @@
 #include "BoardModel.h"
 #include "fake_api_server.h"
 
+#include <QImage>
+#include <QPainter>
 #include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -242,6 +244,95 @@ private slots:
         QTRY_COMPARE(client.api.sendStatus(), accepted ? QStringLiteral("success") : QStringLiteral("invalid"));
         QCOMPARE(client.server.posts.size(), accepted ? 1 : 0);
         QCOMPARE(client.api.lastError().isEmpty(), accepted);
+    }
+
+    void expiredPostsLeaveTheBoard()
+    {
+        Client client;
+        client.server.seed(3, 1, true);
+        const QDateTime soon = QDateTime::currentDateTimeUtc().addSecs(3);
+        client.server.find(QStringLiteral("received-3"))->expiresAt = soon;
+        client.server.find(QStringLiteral("sent-1"))->expiresAt = soon;
+        QVERIFY(client.signIn());
+        QCOMPARE(client.board.count(), 3);
+        QVERIFY(client.board.posts().first().toMap().value(QStringLiteral("expires")).toString().contains(QStringLiteral(" at ")));
+
+        // It goes even while it is being read, and without asking the server.
+        client.board.setSelected(2);
+        QTRY_VERIFY(!client.board.current().value(QStringLiteral("image")).toString().isEmpty());
+        const qsizetype requests = client.server.requests.size();
+        QTRY_COMPARE_WITH_TIMEOUT(ids(client.board), QStringList({QStringLiteral("received-1"), QStringLiteral("received-2")}), 6000);
+        QTRY_COMPARE(client.sent.count(), 0);
+        QCOMPARE(client.board.selected(), -1);
+        QCOMPARE(client.server.requests.size(), requests);
+
+        // The cached picture is gone too, so asking again reaches the server.
+        client.api.fetchMedia(QStringLiteral("received-3"));
+        QTRY_VERIFY(client.server.requests.size() > requests);
+    }
+
+    void largePhotosShrinkBeforeUpload()
+    {
+        QTemporaryDir directory;
+        const auto picture = [&](const QString& name, const QSize& size) {
+            QImage image(size, QImage::Format_RGB32);
+            QPainter painter(&image);
+            for (int x = 0; x < size.width(); x += 8) {
+                painter.fillRect(x, 0, 8, size.height(), QColor::fromHsv(x % 360, 200, 200));
+            }
+            painter.end();
+            const QString path = directory.filePath(name);
+            return image.save(path) ? path : QString();
+        };
+        Client client;
+        QVERIFY(client.signIn());
+        const auto send = [&](const QString& path) {
+            client.api.resetSendStatus();
+            client.api.sendPost(FakeApiServer::bobId(), QString(), path);
+            return QTest::qWaitFor([&]() { return client.api.sendStatus() == QStringLiteral("success"); }, 10000);
+        };
+
+        QVERIFY(send(picture(QStringLiteral("photo.jpg"), QSize(4000, 3000))));
+        QVERIFY(client.server.lastAttachment.startsWith("\xFF\xD8"));
+        QCOMPARE(QImage::fromData(client.server.lastAttachment).size(), QSize(2048, 1536));
+        QVERIFY(send(picture(QStringLiteral("screen.png"), QSize(1000, 3000))));
+        QCOMPARE(QImage::fromData(client.server.lastAttachment, "PNG").height(), 2048);
+
+        // Pictures that already fit are sent untouched.
+        const QString small = picture(QStringLiteral("small.jpg"), QSize(800, 600));
+        QVERIFY(send(small));
+        QFile original(small);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(client.server.lastAttachment, original.readAll());
+
+        // Signing out while a photo is being prepared cancels the send.
+        const qsizetype posts = client.server.posts.size();
+        client.api.sendPost(FakeApiServer::bobId(), QString(), directory.filePath(QStringLiteral("photo.jpg")));
+        QCOMPARE(client.api.sendStatus(), QStringLiteral("pending"));
+        client.api.signOut();
+        QTest::qWait(1500);
+        QCOMPARE(client.server.posts.size(), posts);
+        QCOMPARE(client.api.sendStatus(), QStringLiteral("idle"));
+    }
+
+    void retryAfterShrinkingNeverSendsTwice()
+    {
+        QTemporaryDir directory;
+        QImage image(3000, 2000, QImage::Format_RGB32);
+        image.fill(Qt::darkCyan);
+        const QString path = directory.filePath(QStringLiteral("photo.jpg"));
+        QVERIFY(image.save(path));
+        Client client;
+        QVERIFY(client.signIn());
+        client.server.dropSendResponses = true;
+        client.api.sendPost(FakeApiServer::bobId(), QString(), path);
+        QTRY_COMPARE_WITH_TIMEOUT(client.api.sendStatus(), QStringLiteral("failed"), 10000);
+        const QByteArray first = client.server.lastAttachment;
+        client.server.dropSendResponses = false;
+        client.api.retrySend();
+        QTRY_COMPARE_WITH_TIMEOUT(client.api.sendStatus(), QStringLiteral("success"), 10000);
+        QCOMPARE(client.server.lastAttachment, first);
+        QCOMPARE(client.server.posts.size(), 1);
     }
 
     void expiredSessionSignsOut()

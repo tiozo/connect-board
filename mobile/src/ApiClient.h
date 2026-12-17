@@ -71,6 +71,8 @@ public:
     Q_INVOKABLE void hidePost(const QString& postId);
     Q_INVOKABLE void retractPost(const QString& postId);
     Q_INVOKABLE void clearError();
+    // Drops the cached pictures of a post that has left the board.
+    void forgetPost(const QString& postId);
 
 signals:
     void accountChanged();
@@ -134,7 +136,11 @@ private:
     void clearPendingSend();
     static QVariantMap mediaMap(const QJsonValue& mediaValue);
     static QString formatTime(const QString& iso);
+    static void insertExpiry(QVariantMap& post, const QJsonObject& source);
     static Attachment readAttachment(const QString& path);
+    static bool needsShrinking(const Attachment& attachment);
+    static Attachment shrunk(Attachment attachment);
+    void uploadPost(const QString& recipientId, const QString& note, const Attachment& attachment);
 
     QNetworkAccessManager network_;
     QSet<QNetworkReply*> replies_;

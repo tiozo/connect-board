@@ -1,9 +1,13 @@
 #include "ApiClient.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
+#include <QImageReader>
+#include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
@@ -13,11 +17,14 @@
 #include <QNetworkRequest>
 #include <QUrl>
 #include <QUuid>
+#include <QtConcurrentRun>
 
 namespace {
 
 constexpr qint64 kMaxAttachmentBytes = 10 * 1024 * 1024;
 constexpr int kMaxNoteLength = 2000;
+// The server stores pictures at this size, so sending more only costs the sender data.
+constexpr int kUploadEdge = 2048;
 
 }
 
@@ -421,6 +428,7 @@ void ApiClient::loadReceived(const QString& cursor)
                 item.insert(QStringLiteral("sender"), sender.value(QStringLiteral("displayName")).toString());
                 item.insert(QStringLiteral("createdAt"), object.value(QStringLiteral("createdAt")).toString());
                 item.insert(QStringLiteral("time"), formatTime(object.value(QStringLiteral("createdAt")).toString()));
+                insertExpiry(item, object);
                 item.insert(QStringLiteral("note"), notePreview.isString() ? notePreview.toString() : QString());
                 item.insert(QStringLiteral("notePreview"), notePreview.isString() ? notePreview.toString() : QString());
                 const QVariantMap media = mediaMap(object.value(QStringLiteral("media")));
@@ -467,6 +475,7 @@ void ApiClient::loadSent(const QString& cursor)
                 item.insert(QStringLiteral("recipient"), recipient.value(QStringLiteral("displayName")).toString());
                 item.insert(QStringLiteral("createdAt"), object.value(QStringLiteral("createdAt")).toString());
                 item.insert(QStringLiteral("time"), formatTime(object.value(QStringLiteral("createdAt")).toString()));
+                insertExpiry(item, object);
                 item.insert(QStringLiteral("note"), notePreview.isString() ? notePreview.toString() : QString());
                 item.insert(QStringLiteral("notePreview"), notePreview.isString() ? notePreview.toString() : QString());
                 item.insert(QStringLiteral("media"), mediaMap(object.value(QStringLiteral("media"))));
@@ -508,6 +517,7 @@ void ApiClient::fetchPost(const QString& postId)
             post.insert(QStringLiteral("recipient"), recipient.value(QStringLiteral("displayName")).toString());
             post.insert(QStringLiteral("createdAt"), reply.json.value(QStringLiteral("createdAt")).toString());
             post.insert(QStringLiteral("time"), formatTime(reply.json.value(QStringLiteral("createdAt")).toString()));
+            insertExpiry(post, reply.json);
             post.insert(QStringLiteral("note"), note.isString() ? note.toString() : QString());
             post.insert(QStringLiteral("media"), media);
             if (!media.isEmpty()) {
@@ -624,6 +634,23 @@ void ApiClient::sendPost(const QString& recipientId, const QString& rawNote, con
     pendingNote_ = note;
     pendingAttachmentPath_ = attachmentPath;
 
+    setSendStatus(QStringLiteral("pending"));
+    setError(QString());
+    if (!needsShrinking(attachment)) {
+        uploadPost(recipientId, note, attachment);
+        return;
+    }
+    // Decoding a large photo would freeze the screen, so it happens on another thread.
+    QtConcurrent::run(shrunk, attachment)
+        .then(this, [this, recipientId, note, generation = generation_](const Attachment& smaller) {
+            if (generation == generation_) {
+                uploadPost(recipientId, note, smaller);
+            }
+        });
+}
+
+void ApiClient::uploadPost(const QString& recipientId, const QString& note, const Attachment& attachment)
+{
     const QByteArray boundary = QByteArrayLiteral("----ConnectBoardBoundary")
         + QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1();
     QByteArray body;
@@ -643,9 +670,6 @@ void ApiClient::sendPost(const QString& recipientId, const QString& rawNote, con
         body += attachment.bytes + QByteArrayLiteral("\r\n");
     }
     body += QByteArrayLiteral("--") + boundary + QByteArrayLiteral("--\r\n");
-
-    setSendStatus(QStringLiteral("pending"));
-    setError(QString());
 
     QNetworkReply* reply = startRequest(
         QByteArrayLiteral("POST"),
@@ -926,6 +950,61 @@ QString ApiClient::formatTime(const QString& iso)
     return local.toString(local.date().year() == today.year()
         ? QStringLiteral("d MMM, hh:mm")
         : QStringLiteral("d MMM yyyy"));
+}
+
+void ApiClient::insertExpiry(QVariantMap& post, const QJsonObject& source)
+{
+    const QDateTime expiresAt = QDateTime::fromString(source.value(QStringLiteral("expiresAt")).toString(), Qt::ISODate);
+    if (!expiresAt.isValid()) {
+        return;
+    }
+    const QDateTime local = expiresAt.toLocalTime();
+    const bool today = local.date() == QDate::currentDate();
+    post.insert(QStringLiteral("expiresAt"), expiresAt);
+    post.insert(QStringLiteral("expires"),
+                (today ? QStringLiteral("today at ") : QStringLiteral("tomorrow at ")) + local.toString(QStringLiteral("hh:mm")));
+}
+
+void ApiClient::forgetPost(const QString& postId)
+{
+    previewCache_.remove(postId);
+    mediaCache_.remove(postId);
+}
+
+bool ApiClient::needsShrinking(const Attachment& attachment)
+{
+    // GIFs go as they are: scaling one would mean rebuilding every frame.
+    if (attachment.bytes.isEmpty() || attachment.contentType == QByteArrayLiteral("image/gif")) {
+        return false;
+    }
+    QBuffer buffer;
+    buffer.setData(attachment.bytes);
+    const QSize size = buffer.open(QIODevice::ReadOnly) ? QImageReader(&buffer).size() : QSize();
+    return size.width() > kUploadEdge || size.height() > kUploadEdge;
+}
+
+// Falls back to the original bytes if they cannot be decoded here. The server decides then.
+ApiClient::Attachment ApiClient::shrunk(Attachment attachment)
+{
+    QBuffer input;
+    input.setData(attachment.bytes);
+    QBuffer output;
+    if (!input.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly)) {
+        return attachment;
+    }
+    QImageReader reader(&input);
+    reader.setAutoTransform(true);
+    const QByteArray format = reader.format();
+    reader.setScaledSize(reader.size().scaled(kUploadEdge, kUploadEdge, Qt::KeepAspectRatio).expandedTo(QSize(1, 1)));
+    const QImage image = reader.read();
+    QImageWriter writer(&output, format);
+    if (format == QByteArrayLiteral("jpeg")) {
+        writer.setQuality(90);
+    }
+    if (!image.isNull() && writer.write(image) && output.data().size() < attachment.bytes.size()) {
+        attachment.bytes = output.data();
+    }
+    return attachment;
 }
 
 ApiClient::Attachment ApiClient::readAttachment(const QString& path)

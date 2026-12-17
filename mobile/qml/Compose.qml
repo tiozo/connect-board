@@ -147,6 +147,13 @@ Item {
                 color: root.noteSize > 2000 ? "#8f2f2f" : "#516962"
                 font.pixelSize: 12
             }
+            Text {
+                width: parent.width
+                text: "Posts disappear for both of you after 24 hours."
+                color: "#516962"
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+            }
             Image {
                 objectName: "attachmentPreview"
                 visible: root.attachment !== ""

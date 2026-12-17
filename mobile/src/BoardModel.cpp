@@ -1,6 +1,9 @@
 #include "BoardModel.h"
 
 #include <QByteArray>
+#include <QDateTime>
+
+#include <algorithm>
 
 BoardModel::BoardModel(ApiClient* api, Feed feed, QObject* parent)
     : QObject(parent)
@@ -11,6 +14,8 @@ BoardModel::BoardModel(ApiClient* api, Feed feed, QObject* parent)
     connect(this, &BoardModel::postsChanged, this, &BoardModel::navigationChanged);
     connect(this, &BoardModel::stateChanged, this, &BoardModel::navigationChanged);
 
+    expiryTimer_.setSingleShot(true);
+    connect(&expiryTimer_, &QTimer::timeout, this, &BoardModel::removeExpired);
     if (feed_ == Feed::Received) {
         setSamplePosts();
     }
@@ -266,6 +271,7 @@ void BoardModel::handlePage(const QVariantList& items, const QString& nextCursor
     nextCursor_ = nextCursor;
     setError(QString());
     finishLoading();
+    removeExpired();
 
     for (const QVariant& value : items) {
         const QVariantMap item = value.toMap();
@@ -312,11 +318,36 @@ void BoardModel::removePost(const QString& postId)
         setCurrent(-1);
     }
     posts_.remove(index);
+    api_->forgetPost(postId);
     if (!wasSelected && current_ > index) {
         --current_;
         emit selectedChanged();
     }
     emit postsChanged();
+}
+
+// The server refuses expired posts by itself. This clears what is already on the screen.
+void BoardModel::removeExpired()
+{
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    QDateTime next;
+    for (int row = posts_.size() - 1; row >= 0; --row) {
+        const QVariantMap post = posts_.at(row);
+        const QDateTime expiresAt = post.value(QStringLiteral("expiresAt")).toDateTime();
+        if (!expiresAt.isValid()) {
+            continue;
+        }
+        if (expiresAt <= now) {
+            removePost(post.value(QStringLiteral("id")).toString());
+        } else if (!next.isValid() || expiresAt < next) {
+            next = expiresAt;
+        }
+    }
+    if (next.isValid()) {
+        expiryTimer_.start(static_cast<int>(std::clamp<qint64>(now.msecsTo(next), 1, 24 * 60 * 60 * 1000)));
+    } else {
+        expiryTimer_.stop();
+    }
 }
 
 void BoardModel::updatePost(const QString& postId, const std::function<void(QVariantMap&)>& updater)

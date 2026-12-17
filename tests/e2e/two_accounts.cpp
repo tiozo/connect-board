@@ -126,6 +126,33 @@ private slots:
             person->board.setSelected(-1);
         }
         QCOMPARE(field(bob.board, 0, "id"), field(alice.sent, 0, "id"));
+        const QDateTime expiresAt = bob.board.posts().first().toMap().value(QStringLiteral("expiresAt")).toDateTime();
+        const qint64 left = QDateTime::currentDateTimeUtc().secsTo(expiresAt);
+        QVERIFY(left > 24 * 60 * 60 - 120 && left <= 24 * 60 * 60 + 5);
+    }
+
+    void largePhotoArrivesShrunk()
+    {
+        QImage photo(4000, 3000, QImage::Format_RGB32);
+        photo.fill(QColor(Qt::darkGreen));
+        const QString path = files.filePath(QStringLiteral("large.jpg"));
+        QVERIFY(photo.save(path));
+        QVERIFY2(alice.send(bob, QString(), path), qPrintable(alice.api.lastError()));
+        QVERIFY(bob.refresh());
+        QTRY_VERIFY(!field(bob.board, 0, "preview").isEmpty());
+        const auto decode = [](const QString& dataUrl) {
+            return QImage::fromData(QByteArray::fromBase64(dataUrl.section(QLatin1Char(','), 1).toLatin1()));
+        };
+        QCOMPARE(decode(field(bob.board, 0, "preview")).size(), QSize(480, 360));
+        bob.board.setSelected(0);
+        QTRY_VERIFY(!field(bob.board, 0, "image").isEmpty());
+        QCOMPARE(decode(field(bob.board, 0, "image")).size(), QSize(2048, 1536));
+        bob.board.setSelected(-1);
+        // Leaves the counts as the next tests expect them.
+        alice.sent.setSelected(0);
+        alice.sent.retractSelected();
+        QTRY_COMPARE(alice.sent.count(), 4);
+        QVERIFY(bob.refresh());
     }
 
     void hideKeepsTheSendersCopy()

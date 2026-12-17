@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QHash>
 #include <QHostAddress>
 #include <QJsonArray>
@@ -26,6 +27,7 @@ public:
         bool picture = false;
         bool hidden = false;
         bool retracted = false;
+        QDateTime expiresAt = QDateTime::currentDateTimeUtc().addDays(1);
     };
 
     static QString bobId() { return QStringLiteral("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"); }
@@ -46,6 +48,7 @@ public:
     int failNextListStatus = 0;
     QStringList requests;
     QStringList sendKeys;
+    QByteArray lastAttachment;
 
     FakeApiServer()
     {
@@ -228,6 +231,7 @@ private:
                     {QStringLiteral("id"), post.id},
                     {sent ? QStringLiteral("recipient") : QStringLiteral("sender"), account(false)},
                     {QStringLiteral("createdAt"), QStringLiteral("2026-12-17T03:30:00Z")},
+                    {QStringLiteral("expiresAt"), post.expiresAt.toString(Qt::ISODate)},
                     {QStringLiteral("notePreview"), QString(QStringLiteral("Preview: ") + post.note)},
                     {QStringLiteral("media"), media(post)}});
             }
@@ -241,6 +245,11 @@ private:
     void publish(QTcpSocket* socket, const QString& key, const QByteArray& body)
     {
         sendKeys.append(key);
+        const qsizetype attachment = body.indexOf("name=\"attachment\"");
+        if (attachment >= 0) {
+            const qsizetype start = body.indexOf("\r\n\r\n", attachment) + 4;
+            lastAttachment = body.mid(start, body.lastIndexOf("\r\n--", body.size() - 5) - start);
+        }
         const bool replay = published_.contains(key);
         if (!replay) {
             if (!friends) {
@@ -280,6 +289,7 @@ private:
                 {QStringLiteral("recipient"), account(!post->sentByAlice)},
                 {QStringLiteral("note"), QString(QStringLiteral("Full: ") + post->note)},
                 {QStringLiteral("createdAt"), QStringLiteral("2026-12-17T03:30:00Z")},
+                {QStringLiteral("expiresAt"), post->expiresAt.toString(Qt::ISODate)},
                 {QStringLiteral("media"), media(*post)}});
         }
     }
