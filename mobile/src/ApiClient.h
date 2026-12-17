@@ -23,6 +23,7 @@ class ApiClient : public QObject {
     Q_PROPERTY(QString displayName READ displayName NOTIFY accountChanged)
     Q_PROPERTY(QString email READ email NOTIFY accountChanged)
     Q_PROPERTY(QVariantList friends READ friends NOTIFY friendsChanged)
+    Q_PROPERTY(QVariantList blocks READ blocks NOTIFY blocksChanged)
     Q_PROPERTY(QVariantList invitations READ invitations NOTIFY invitationsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(QString sendStatus READ sendStatus NOTIFY sendStatusChanged)
@@ -36,14 +37,17 @@ public:
     QString displayName() const { return displayName_; }
     QString email() const { return email_; }
     QVariantList friends() const { return friends_; }
+    QVariantList blocks() const { return blocks_; }
     QVariantList invitations() const { return invitations_; }
     QString lastError() const { return lastError_; }
     QString sendStatus() const { return sendStatus_; }
 
     Q_INVOKABLE void signIn(const QString& baseUrl, const QString& token);
     Q_INVOKABLE void signOut();
+    Q_INVOKABLE void deleteAccount();
     Q_INVOKABLE void refreshAccount();
     Q_INVOKABLE void loadFriends();
+    Q_INVOKABLE void loadBlocks();
     Q_INVOKABLE void loadInvitations();
     Q_INVOKABLE void createInvitation();
     Q_INVOKABLE void cancelInvitation(const QString& invitationId);
@@ -57,15 +61,24 @@ public:
     Q_INVOKABLE void fetchPost(const QString& postId);
     Q_INVOKABLE void fetchPreview(const QString& postId);
     Q_INVOKABLE void fetchMedia(const QString& postId);
+    // Describes a picked file: { ok, error, name, sizeBytes }.
+    Q_INVOKABLE QVariantMap inspectAttachment(const QString& path) const;
+    // Notes are limited by Unicode code points, not UTF-16 units.
+    Q_INVOKABLE int noteLength(const QString& note) const;
     Q_INVOKABLE void sendPost(const QString& recipientId, const QString& note, const QString& attachmentPath);
     Q_INVOKABLE void retrySend();
+    Q_INVOKABLE void resetSendStatus();
     Q_INVOKABLE void hidePost(const QString& postId);
     Q_INVOKABLE void retractPost(const QString& postId);
     Q_INVOKABLE void clearError();
 
 signals:
     void accountChanged();
+    void accountDeleted();
     void friendsChanged();
+    void blocksChanged();
+    // Blocking or unblocking changes which posts are visible in both feeds.
+    void relationshipsChanged();
     void invitationsChanged();
     void invitationCreated(const QString& code);
     void invitationPreviewed(bool ok, const QString& inviterName, const QString& expiresAt, const QString& code);
@@ -79,6 +92,8 @@ signals:
     void sendStatusChanged();
     void postHidden(const QString& postId);
     void postRetracted(const QString& postId);
+    // The server no longer shows this post to the account.
+    void postUnavailable(const QString& postId);
     void lastErrorChanged();
     void errorOccurred(const QString& operation, const QString& code, const QString& message);
 
@@ -91,6 +106,12 @@ private:
         QString networkError;
     };
     using ReplyHandler = std::function<void(const ApiReply&)>;
+    struct Attachment {
+        QByteArray bytes;
+        QString name;
+        QByteArray contentType;
+        QString error;
+    };
 
     QNetworkReply* startRequest(
         const QByteArray& method,
@@ -109,9 +130,11 @@ private:
     void setError(const QString& message);
     void setSendStatus(const QString& status);
     void abortReplies();
+    void clearSession();
+    void clearPendingSend();
     static QVariantMap mediaMap(const QJsonValue& mediaValue);
     static QString formatTime(const QString& iso);
-    static QString attachmentContentType(const QString& path);
+    static Attachment readAttachment(const QString& path);
 
     QNetworkAccessManager network_;
     QSet<QNetworkReply*> replies_;
@@ -122,6 +145,7 @@ private:
     QString displayName_;
     QString email_;
     QVariantList friends_;
+    QVariantList blocks_;
     QVariantList invitations_;
     QMap<QString, QString> previewCache_;
     QMap<QString, QString> mediaCache_;

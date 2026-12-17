@@ -186,8 +186,18 @@ public:
              0, 0}
         };
 
+        // For sent posts the person fields hold the recipient.
+        sentPosts_ = {
+            {QStringLiteral("sent-1"), kCarolId, QStringLiteral("Carol"),
+             QStringLiteral("2026-12-17T09:30:00Z"),
+             QStringLiteral("This is the bridge I told you about."), QString(), 1, 1},
+            {QStringLiteral("sent-2"), kBobId, QStringLiteral("Bob"),
+             QStringLiteral("2026-12-16T18:05:00Z"),
+             QStringLiteral("Thanks for dinner! The soup recipe, please?"), QString(), 0, 0}
+        };
+
         const QByteArray gif = sampleGifBytes();
-        for (const DemoPost& post : posts_) {
+        for (const DemoPost& post : posts_ + sentPosts_) {
             if (post.media == 0) {
                 continue;
             }
@@ -230,9 +240,11 @@ public:
 private:
     const DemoPost* postById(const QString& id) const
     {
-        for (const DemoPost& post : posts_) {
-            if (post.id == id) {
-                return &post;
+        for (const QList<DemoPost>* list : {&posts_, &sentPosts_}) {
+            for (const DemoPost& post : *list) {
+                if (post.id == id) {
+                    return &post;
+                }
             }
         }
         return nullptr;
@@ -344,9 +356,26 @@ private:
             invitation.insert(QStringLiteral("code"), QStringLiteral("DEMO-7K2P"));
             invitation.insert(QStringLiteral("status"), QStringLiteral("active"));
             invitation.insert(QStringLiteral("createdAt"), QStringLiteral("2026-12-17T09:00:00Z"));
-            invitation.insert(QStringLiteral("expiresAt"), QStringLiteral("Dec 24"));
+            invitation.insert(QStringLiteral("expiresAt"), QStringLiteral("2026-12-18T09:00:00Z"));
             QJsonObject response;
             response.insert(QStringLiteral("items"), QJsonArray{invitation});
+            send(socket, 200, QJsonDocument(response).toJson(QJsonDocument::Compact));
+        } else if (method == QByteArrayLiteral("GET") && path == QStringLiteral("/v1/blocks")) {
+            send(socket, 200, QByteArrayLiteral("{\"items\":[]}"));
+        } else if (method == QByteArrayLiteral("GET") && path == QStringLiteral("/v1/posts/sent")) {
+            QJsonArray items;
+            for (const DemoPost& post : sentPosts_) {
+                QJsonObject item;
+                item.insert(QStringLiteral("id"), post.id);
+                item.insert(QStringLiteral("recipient"), accountSummary(post.senderId, post.senderName));
+                item.insert(QStringLiteral("createdAt"), post.createdAt);
+                item.insert(QStringLiteral("notePreview"), post.previewText);
+                item.insert(QStringLiteral("media"), mediaValue(post));
+                items.append(item);
+            }
+            QJsonObject response;
+            response.insert(QStringLiteral("items"), items);
+            response.insert(QStringLiteral("nextCursor"), QJsonValue(QJsonValue::Null));
             send(socket, 200, QJsonDocument(response).toJson(QJsonDocument::Compact));
         } else if (method == QByteArrayLiteral("GET") && path == QStringLiteral("/v1/posts/received")) {
             QJsonArray items;
@@ -389,14 +418,17 @@ private:
         } else if (method == QByteArrayLiteral("GET") && path.startsWith(QStringLiteral("/v1/posts/"))) {
             const QString id = path.mid(QStringLiteral("/v1/posts/").size());
             const DemoPost* post = postById(id);
+            const bool sent = id.startsWith(QStringLiteral("sent-"));
             if (!post) {
                 send(socket, 404, QByteArrayLiteral("{\"code\":\"post_not_found\",\"message\":\"Post not found.\"}"));
             } else {
                 QJsonObject detail;
                 detail.insert(QStringLiteral("id"), post->id);
-                detail.insert(QStringLiteral("sender"), accountSummary(post->senderId, post->senderName));
-                detail.insert(QStringLiteral("recipient"), accountSummary(kAliceId, QStringLiteral("Alice")));
-                detail.insert(QStringLiteral("note"), post->fullNote);
+                const QJsonObject person = accountSummary(post->senderId, post->senderName);
+                const QJsonObject alice = accountSummary(kAliceId, QStringLiteral("Alice"));
+                detail.insert(QStringLiteral("sender"), sent ? alice : person);
+                detail.insert(QStringLiteral("recipient"), sent ? person : alice);
+                detail.insert(QStringLiteral("note"), sent ? post->previewText : post->fullNote);
                 detail.insert(QStringLiteral("createdAt"), post->createdAt);
                 detail.insert(QStringLiteral("media"), mediaValue(*post));
                 send(socket, 200, QJsonDocument(detail).toJson(QJsonDocument::Compact));
@@ -410,6 +442,7 @@ private:
     QTcpServer server_;
     QMap<QTcpSocket*, QByteArray> buffers_;
     QList<DemoPost> posts_;
+    QList<DemoPost> sentPosts_;
     QHash<QString, QByteArray> previewBytes_;
     QHash<QString, QByteArray> mediaBytes_;
     QHash<QString, QByteArray> mediaTypes_;
@@ -441,9 +474,22 @@ void pump(int milliseconds)
     }
 }
 
+QQuickItem* findItem(QQuickItem* parent, const QString& objectName)
+{
+    if (parent->objectName() == objectName) {
+        return parent;
+    }
+    for (QQuickItem* child : parent->childItems()) {
+        if (QQuickItem* found = findItem(child, objectName)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
 bool clickButton(QQuickWindow* window, const QString& objectName)
 {
-    auto* item = window->findChild<QQuickItem*>(objectName);
+    auto* item = findItem(window->contentItem(), objectName);
     if (!item || !item->isVisible() || !item->isEnabled()) {
         qWarning() << "capture: control unavailable" << objectName;
         return false;
@@ -504,10 +550,10 @@ bool waitForDetail(ApiClient* api, const QString& postId)
 
 }
 
-int captureDemo(QObject* root, ApiClient* api, BoardModel* board, const QString& outputDir)
+int captureDemo(QObject* root, ApiClient* api, BoardModel* board, BoardModel* sentBoard, const QString& outputDir)
 {
     auto* window = qobject_cast<QQuickWindow*>(root);
-    if (!window || !api || !board) {
+    if (!window || !api || !board || !sentBoard) {
         qWarning() << "capture: missing window, api or board";
         return 1;
     }
@@ -614,7 +660,34 @@ int captureDemo(QObject* root, ApiClient* api, BoardModel* board, const QString&
         qWarning() << "capture: could not close the viewer";
         return 1;
     }
-    if (!clickButton(window, QStringLiteral("friendsButton"))
+    if (!clickButton(window, QStringLiteral("nav-sent"))
+        || !waitFor([sentBoard]() {
+            return sentBoard->count() == 2
+                && !sentBoard->posts().value(0).toMap().value(QStringLiteral("preview")).toString().isEmpty();
+        }, 5000)) {
+        qWarning() << "capture: sent screen did not load";
+        return 1;
+    }
+    pump(250);
+    if (!saveScreenshot(window, outputDir, QStringLiteral("08-sent.png"))) {
+        return 1;
+    }
+    sentBoard->setSelected(0);
+    if (!waitFor([sentBoard]() { return !sentBoard->current().value(QStringLiteral("image")).toString().isEmpty(); }, 5000)
+        || !clickButton(window, QStringLiteral("postAction"))) {
+        qWarning() << "capture: retract confirmation did not open";
+        return 1;
+    }
+    pump(400);
+    if (!saveScreenshot(window, outputDir, QStringLiteral("09-retract.png"))) {
+        return 1;
+    }
+    if (!clickButton(window, QStringLiteral("confirmCancel")) || !clickButton(window, QStringLiteral("back"))) {
+        qWarning() << "capture: could not close the retract confirmation";
+        return 1;
+    }
+    pump(300);
+    if (!clickButton(window, QStringLiteral("nav-friends"))
         || !waitFor([window, api]() {
             return window->property("screen").toString() == QStringLiteral("friends")
                 && api->friends().size() == 3 && api->invitations().size() == 1;
@@ -627,7 +700,7 @@ int captureDemo(QObject* root, ApiClient* api, BoardModel* board, const QString&
         return 1;
     }
 
-    if (!clickButton(window, QStringLiteral("friendsCompose"))
+    if (!clickButton(window, QStringLiteral("nav-compose"))
         || !waitFor([window]() { return window->property("screen").toString() == QStringLiteral("compose"); }, 4000)) {
         qWarning() << "capture: compose screen did not open";
         return 1;
@@ -642,9 +715,10 @@ int captureDemo(QObject* root, ApiClient* api, BoardModel* board, const QString&
         qWarning() << "capture: recipient list did not populate";
         return 1;
     }
-    recipient->setProperty("currentIndex", 0);
+    QMetaObject::invokeMethod(window->findChild<QQuickItem*>(QStringLiteral("composeScreen")),
+        "chooseRecipient", Q_ARG(QVariant, QVariant(kBobId)));
     note->setProperty("text", QStringLiteral("Meet me for coffee at eleven by the river. I will bring the blue notebook."));
-    if (!waitFor([recipient]() { return recipient->property("currentText").toString() == QStringLiteral("Bob"); }, 3000)) {
+    if (!waitFor([recipient]() { return recipient->property("displayText").toString() == QStringLiteral("To Bob"); }, 3000)) {
         qWarning() << "capture: recipient was not selected";
         return 1;
     }
@@ -659,22 +733,13 @@ int captureDemo(QObject* root, ApiClient* api, BoardModel* board, const QString&
         return 1;
     }
 
-    if (!clickButton(window, QStringLiteral("composeBack"))
-        || !waitFor([window]() { return window->property("screen").toString() == QStringLiteral("board"); }, 4000)
-        || !clickButton(window, QStringLiteral("accountButton"))
+    if (!clickButton(window, QStringLiteral("nav-account"))
         || !waitFor([window, api]() {
             return window->property("screen").toString() == QStringLiteral("account")
                 && api->signedIn() && api->invitations().size() == 1;
         }, 5000)) {
         qWarning() << "capture: account screen did not open";
         return 1;
-    }
-    for (QQuickItem* item : window->findChildren<QQuickItem*>()) {
-        if (item->property("echoMode").toInt() == 2
-            && item->property("placeholderText").toString() == QStringLiteral("OIDC access token")) {
-            item->setProperty("text", QStringLiteral("demo-token"));
-            break;
-        }
     }
     pump(250);
     if (!saveScreenshot(window, outputDir, QStringLiteral("07-account.png"))) {

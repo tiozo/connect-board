@@ -1,13 +1,27 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-Rectangle {
+Item {
     id: root
     required property QtObject api
+    required property QtObject confirm
+    property string notice: ""
     signal closeRequested()
-    signal openFriendsRequested()
-    signal openComposeRequested()
-    color: "#f8f5ec"
+
+    function submit() {
+        notice = ""
+        api.signIn(serverField.text, tokenField.text)
+        tokenField.clear()
+    }
+
+    Connections {
+        target: root.api
+        function onAccountDeleted() { root.notice = "Your account was deleted." }
+        function onAccountChanged() {
+            if (root.api.signedIn)
+                root.notice = ""
+        }
+    }
 
     Flickable {
         anchors.fill: parent
@@ -19,183 +33,127 @@ Rectangle {
             id: column
             x: 20; y: 24
             width: parent.width - 40
-            spacing: 12
-
-            Row {
-                spacing: 12
-                Button {
-                    objectName: "accountBack"
-                    text: "Back"
-                    Accessible.name: "Back to board"
-                    onClicked: root.closeRequested()
-                }
-                Text {
-                    text: "Account"
-                    color: "#233c37"
-                    font { pixelSize: 28; bold: true }
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-            }
+            spacing: 14
 
             Text {
-                text: "Server and access token"
-                color: "#516962"
-                font { pixelSize: 12; letterSpacing: 1 }
-            }
-            TextField {
-                id: serverField
-                width: parent.width
-                text: root.api.baseUrl.length > 0 ? root.api.baseUrl : "http://127.0.0.1:8080"
-                placeholderText: "https://api.example"
-                Accessible.name: "Server URL"
-            }
-            TextField {
-                id: tokenField
-                width: parent.width
-                echoMode: TextInput.Password
-                placeholderText: "OIDC access token"
-                Accessible.name: "Access token"
-            }
-            Row {
-                spacing: 10
-                Button {
-                    objectName: "signIn"
-                    text: root.api.signedIn ? "Reconnect" : "Sign in"
-                    Accessible.name: text
-                    onClicked: root.api.signIn(serverField.text, tokenField.text)
-                }
-                Button {
-                    objectName: "signOut"
-                    visible: root.api.signedIn
-                    text: "Sign out"
-                    Accessible.name: "Sign out and clear local data"
-                    onClicked: root.api.signOut()
-                }
-            }
-            Text {
-                width: parent.width
-                visible: root.api.signedIn
-                text: root.api.displayName + "  ·  " + root.api.email
+                text: root.api.signedIn ? "Account" : "Sign in"
                 color: "#233c37"
+                font { pixelSize: 32; bold: true }
+            }
+            Text {
+                objectName: "accountNotice"
+                width: parent.width
+                visible: text !== ""
+                text: root.notice
+                color: "#233c37"
+                font.pixelSize: 15
                 wrapMode: Text.Wrap
             }
             Text {
+                objectName: "accountError"
                 width: parent.width
-                visible: root.api.lastError.length > 0
+                visible: text !== ""
                 text: root.api.lastError
                 color: "#8f2f2f"
+                font.pixelSize: 15
                 wrapMode: Text.Wrap
             }
 
-            Row {
-                visible: root.api.signedIn
-                spacing: 10
-                Button {
-                    objectName: "accountFriends"
-                    text: "Friends"
-                    Accessible.name: "Open friends"
-                    onClicked: root.openFriendsRequested()
-                }
-                Button {
-                    objectName: "accountCompose"
-                    text: "Compose"
-                    Accessible.name: "Open compose"
-                    onClicked: root.openComposeRequested()
-                }
-            }
-
-            Rectangle {
-                visible: root.api.signedIn
+            Column {
                 width: parent.width
-                height: 1
-                color: "#d9d4c6"
-            }
-
-            Text {
-                visible: root.api.signedIn
-                text: "Invite codes"
-                color: "#516962"
-                font { pixelSize: 12; letterSpacing: 1 }
-            }
-            Button {
-                objectName: "createInvitation"
-                visible: root.api.signedIn
-                text: "Create invite code"
-                Accessible.name: "Create invite code"
-                onClicked: root.api.createInvitation()
-            }
-            Repeater {
-                model: root.api.invitations
-                Row {
+                spacing: 12
+                visible: !root.api.signedIn
+                Text { text: "Server"; color: "#516962" }
+                AppField {
+                    id: serverField
+                    objectName: "server"
                     width: parent.width
-                    spacing: 8
-                    Text {
-                        width: parent.width - cancelButton.width - 8
-                        text: modelData.code + "  ·  expires " + modelData.expiresAt
-                        color: "#233c37"
-                        elide: Text.ElideRight
+                    text: root.api.baseUrl.length > 0 ? root.api.baseUrl : "http://127.0.0.1:8080"
+                    inputMethodHints: Qt.ImhUrlCharactersOnly
+                    Accessible.name: "Server address"
+                }
+                Text { text: "Access token"; color: "#516962" }
+                AppField {
+                    id: tokenField
+                    objectName: "token"
+                    width: parent.width
+                    echoMode: TextInput.Password
+                    Accessible.name: "Access token"
+                    onAccepted: root.submit()
+                }
+                Row {
+                    spacing: 10
+                    AppButton {
+                        objectName: "signIn"
+                        primary: true
+                        enabled: tokenField.text.trim() !== ""
+                        text: "Sign in"
+                        onClicked: root.submit()
                     }
-                    Button {
-                        id: cancelButton
-                        text: "Cancel"
-                        Accessible.name: "Cancel invitation code"
-                        onClicked: root.api.cancelInvitation(modelData.id)
+                    AppButton {
+                        objectName: "accountBack"
+                        text: "Back"
+                        Accessible.name: "Back to board"
+                        onClicked: root.closeRequested()
                     }
                 }
             }
 
-            Text {
-                visible: root.api.signedIn
-                text: "Have a code?"
-                color: "#516962"
-                font { pixelSize: 12; letterSpacing: 1 }
-            }
-            TextField {
-                id: inviteCodeField
-                visible: root.api.signedIn
+            Column {
                 width: parent.width
-                placeholderText: "Invite code"
-                Accessible.name: "Invite code"
-            }
-            Row {
+                spacing: 14
                 visible: root.api.signedIn
-                spacing: 10
-                Button {
-                    objectName: "previewInvitation"
-                    text: "Preview"
-                    Accessible.name: "Preview invitation"
-                    onClicked: root.api.previewInvitation(inviteCodeField.text.trim())
+                Rectangle {
+                    width: parent.width
+                    height: profile.height + 28
+                    radius: 12
+                    color: "#ffffff"
+                    Column {
+                        id: profile
+                        x: 14; y: 14
+                        width: parent.width - 28
+                        spacing: 4
+                        Text {
+                            width: parent.width
+                            text: root.api.displayName
+                            textFormat: Text.PlainText
+                            color: "#233c37"
+                            font { pixelSize: 20; bold: true }
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            width: parent.width
+                            text: root.api.email
+                            textFormat: Text.PlainText
+                            color: "#516962"
+                            elide: Text.ElideRight
+                        }
+                    }
                 }
-                Button {
-                    objectName: "acceptInvitation"
-                    text: "Accept"
-                    Accessible.name: "Accept invitation"
-                    onClicked: root.api.acceptInvitation(inviteCodeField.text.trim())
+                AppButton {
+                    objectName: "signOut"
+                    text: "Sign out"
+                    Accessible.name: "Sign out and clear data on this device"
+                    onClicked: root.api.signOut()
+                }
+                Rectangle { width: parent.width; height: 1; color: "#d9d4c6" }
+                Text {
+                    width: parent.width
+                    text: "Deleting your account removes every post you sent or received, for both people."
+                    color: "#516962"
+                    wrapMode: Text.Wrap
+                }
+                AppButton {
+                    objectName: "deleteAccount"
+                    danger: true
+                    text: "Delete account"
+                    onClicked: root.confirm.ask(
+                        "Delete your account?",
+                        "All your posts and friendships are removed right away. This can't be undone.",
+                        "Delete account",
+                        () => root.api.deleteAccount())
                 }
             }
-            Text {
-                id: invitationMessage
-                width: parent.width
-                color: "#233c37"
-                wrapMode: Text.Wrap
-            }
-        }
-    }
-
-    Connections {
-        target: root.api
-        function onInvitationPreviewed(ok, inviterName, expiresAt, code) {
-            if (ok)
-                invitationMessage.text = "Invite from " + inviterName + ", expires " + expiresAt
-            else
-                invitationMessage.text = "That invitation is not available."
-        }
-        function onInvitationAccepted(friendName) {
-            invitationMessage.text = "Now friends with " + friendName
-            inviteCodeField.text = ""
-        }
-        function onInvitationCreated(code) {
-            invitationMessage.text = "Created code " + code
         }
     }
 }

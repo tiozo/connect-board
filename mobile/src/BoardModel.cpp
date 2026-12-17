@@ -2,59 +2,41 @@
 
 #include <QByteArray>
 
-BoardModel::BoardModel(ApiClient* api, QObject* parent)
+BoardModel::BoardModel(ApiClient* api, Feed feed, QObject* parent)
     : QObject(parent)
     , api_(api)
+    , feed_(feed)
 {
-    setSamplePosts();
+    connect(this, &BoardModel::selectedChanged, this, &BoardModel::navigationChanged);
+    connect(this, &BoardModel::postsChanged, this, &BoardModel::navigationChanged);
+    connect(this, &BoardModel::stateChanged, this, &BoardModel::navigationChanged);
 
+    if (feed_ == Feed::Received) {
+        setSamplePosts();
+    }
     if (!api_) {
         return;
     }
 
-    connect(api_, &ApiClient::accountChanged, this, [this]() {
-        const bool nowSignedIn = api_->signedIn();
-        if (nowSignedIn && !hadSignedIn_) {
-            hadSignedIn_ = true;
-            clearPosts();
-            current_ = -1;
-            error_.clear();
-            emit selectedChanged();
-            emit errorMessageChanged();
-            emit signedInChanged();
-            refresh();
-        } else if (!nowSignedIn && hadSignedIn_) {
-            hadSignedIn_ = false;
-            clearPosts();
-            current_ = -1;
-            nextCursor_.clear();
-            pendingNextAfterLoad_ = false;
-            error_.clear();
-            emit selectedChanged();
-            emit errorMessageChanged();
-            emit signedInChanged();
-        }
-    });
-
-    connect(api_, &ApiClient::receivedPage, this, &BoardModel::handleReceivedPage);
+    connect(api_, &ApiClient::accountChanged, this, &BoardModel::handleAccountChanged);
+    connect(api_, feed_ == Feed::Sent ? &ApiClient::sentPage : &ApiClient::receivedPage, this, &BoardModel::handlePage);
     connect(api_, &ApiClient::previewReady, this, &BoardModel::handlePreviewReady);
     connect(api_, &ApiClient::mediaReady, this, &BoardModel::handleMediaReady);
     connect(api_, &ApiClient::postDetailReady, this, &BoardModel::handlePostDetail);
     connect(api_, &ApiClient::postHidden, this, &BoardModel::removePost);
     connect(api_, &ApiClient::postRetracted, this, &BoardModel::removePost);
+    connect(api_, &ApiClient::postUnavailable, this, &BoardModel::removePost);
+    connect(api_, &ApiClient::relationshipsChanged, this, &BoardModel::refresh);
     connect(api_, &ApiClient::errorOccurred, this, [this](const QString& operation, const QString&, const QString& message) {
-        if (operation == QStringLiteral("received") || operation == QStringLiteral("sent")) {
-            loading_ = false;
-            pendingNextAfterLoad_ = false;
-            emit stateChanged();
+        if (operation != (feed_ == Feed::Sent ? QStringLiteral("sent") : QStringLiteral("received"))) {
+            return;
         }
-        error_ = message;
-        emit errorMessageChanged();
+        setError(message);
+        finishLoading();
     });
-    connect(api_, &ApiClient::sendSucceeded, this, [this](const QString&, bool) {
-        error_.clear();
-        emit errorMessageChanged();
-    });
+    if (feed_ == Feed::Sent) {
+        connect(api_, &ApiClient::sendSucceeded, this, &BoardModel::refresh);
+    }
 }
 
 void BoardModel::setSamplePosts()
@@ -64,7 +46,7 @@ void BoardModel::setSamplePosts()
         "21f90400190000002c00000000030001000002030c411400"
         "21f90400190000002c000000000300010000020304431400"
         "21f90400190000002c000000000300010000020304c114003b");
-    posts_ = {
+    QVariantList samples = {
         QVariantMap{{QStringLiteral("sender"), QStringLiteral("Mira")},
                     {QStringLiteral("time"), QStringLiteral("10:42")},
                     {QStringLiteral("note"), QStringLiteral("Follow the square")},
@@ -79,14 +61,54 @@ void BoardModel::setSamplePosts()
                     {QStringLiteral("time"), QStringLiteral("07:12")},
                     {QStringLiteral("note"), QStringLiteral("First snow of the year.")}}
     };
+    for (QVariant& sample : samples) {
+        QVariantMap post = sample.toMap();
+        post.insert(QStringLiteral("title"), post.value(QStringLiteral("sender")));
+        sample = post;
+    }
+    posts_.reset(samples);
 }
 
-void BoardModel::clearPosts()
+void BoardModel::handleAccountChanged()
 {
-    posts_.clear();
+    const bool nowSignedIn = api_->signedIn();
+    if (nowSignedIn == hadSignedIn_) {
+        return;
+    }
+    hadSignedIn_ = nowSignedIn;
+    nextCursor_.clear();
+    pendingNextAfterLoad_ = false;
     loading_ = false;
+    replacing_ = false;
+    refreshQueued_ = false;
+    setCurrent(-1);
+    posts_.reset({});
+    setError(QString());
     emit postsChanged();
     emit stateChanged();
+    emit signedInChanged();
+    if (nowSignedIn) {
+        refresh();
+    }
+}
+
+void BoardModel::setCurrent(int index)
+{
+    if (index == current_) {
+        return;
+    }
+    current_ = index;
+    emit selectedChanged();
+    emit currentChanged();
+}
+
+void BoardModel::setError(const QString& message)
+{
+    if (error_ == message) {
+        return;
+    }
+    error_ = message;
+    emit errorMessageChanged();
 }
 
 void BoardModel::setSelected(int index)
@@ -94,52 +116,68 @@ void BoardModel::setSelected(int index)
     if (index < -1 || index >= posts_.size() || index == current_) {
         return;
     }
-    current_ = index;
-    if (current_ >= 0 && api_ && api_->signedIn()) {
-        const QVariantMap post = posts_.at(current_).toMap();
+    if (index >= 0 && signedIn()) {
+        const QVariantMap post = posts_.at(index);
         const QString postId = post.value(QStringLiteral("id")).toString();
-        const QVariantMap media = post.value(QStringLiteral("media")).toMap();
-        if (!postId.isEmpty()) {
-            api_->fetchPost(postId);
-            if (!media.isEmpty()) {
-                if (post.value(QStringLiteral("preview")).toString().isEmpty()) {
-                    api_->fetchPreview(postId);
-                }
-                api_->fetchMedia(postId);
+        setCurrent(index);
+        api_->fetchPost(postId);
+        if (!post.value(QStringLiteral("media")).toMap().isEmpty()) {
+            if (post.value(QStringLiteral("preview")).toString().isEmpty()) {
+                api_->fetchPreview(postId);
             }
+            api_->fetchMedia(postId);
         }
+        return;
     }
-    emit selectedChanged();
+    setCurrent(index);
+}
+
+void BoardModel::requestPage(const QString& cursor)
+{
+    loading_ = true;
+    emit stateChanged();
+    if (feed_ == Feed::Sent) {
+        api_->loadSent(cursor);
+    } else {
+        api_->loadReceived(cursor);
+    }
 }
 
 void BoardModel::loadMore()
 {
-    if (loading_ || nextCursor_.isEmpty() || !api_ || !api_->signedIn()) {
+    if (loading_ || nextCursor_.isEmpty() || !signedIn()) {
         return;
     }
-    loading_ = true;
-    emit stateChanged();
-    api_->loadReceived(nextCursor_);
+    requestPage(nextCursor_);
 }
 
 void BoardModel::refresh()
 {
-    if (!api_ || !api_->signedIn()) {
+    if (!signedIn()) {
         return;
     }
-    if (current_ != -1) {
-        current_ = -1;
-        emit selectedChanged();
+    if (loading_) {
+        // The page in flight may predate whatever prompted this refresh.
+        refreshQueued_ = true;
+        return;
     }
-    posts_.clear();
-    nextCursor_.clear();
+    setCurrent(-1);
     pendingNextAfterLoad_ = false;
-    error_.clear();
-    loading_ = true;
-    emit postsChanged();
-    emit errorMessageChanged();
+    replacing_ = true;
+    setError(QString());
+    requestPage(QString());
+}
+
+void BoardModel::finishLoading()
+{
+    loading_ = false;
+    replacing_ = false;
+    pendingNextAfterLoad_ = false;
     emit stateChanged();
-    api_->loadReceived();
+    if (refreshQueued_) {
+        refreshQueued_ = false;
+        refresh();
+    }
 }
 
 void BoardModel::nextPost()
@@ -151,7 +189,7 @@ void BoardModel::nextPost()
         setSelected(current_ + 1);
         return;
     }
-    if (hasMore() && !loading_) {
+    if (hasMore()) {
         pendingNextAfterLoad_ = true;
         loadMore();
     }
@@ -166,71 +204,80 @@ void BoardModel::previousPost()
 
 void BoardModel::hideSelected()
 {
-    if (current_ < 0 || !api_ || !api_->signedIn()) {
-        return;
-    }
-    const QString postId = posts_.at(current_).toMap().value(QStringLiteral("id")).toString();
-    if (!postId.isEmpty()) {
-        api_->hidePost(postId);
+    if (current_ >= 0 && signedIn() && feed_ == Feed::Received) {
+        api_->hidePost(current().value(QStringLiteral("id")).toString());
     }
 }
 
 void BoardModel::retractSelected()
 {
-    if (current_ < 0 || !api_ || !api_->signedIn()) {
+    if (current_ >= 0 && signedIn() && feed_ == Feed::Sent) {
+        api_->retractPost(current().value(QStringLiteral("id")).toString());
+    }
+}
+
+bool BoardModel::sameFirstPage(const QVariantList& items) const
+{
+    if (items.size() != posts_.size()) {
+        return false;
+    }
+    for (int row = 0; row < posts_.size(); ++row) {
+        if (items.at(row).toMap().value(QStringLiteral("id")) != posts_.at(row).value(QStringLiteral("id"))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void BoardModel::handlePage(const QVariantList& items, const QString& nextCursor)
+{
+    if (refreshQueued_) {
+        finishLoading();
         return;
     }
-    const QString postId = posts_.at(current_).toMap().value(QStringLiteral("id")).toString();
-    if (!postId.isEmpty()) {
-        api_->retractPost(postId);
-    }
-}
 
-void BoardModel::signOut()
-{
-    if (api_) {
-        api_->signOut();
-    }
-}
-
-void BoardModel::handleReceivedPage(const QVariantList& items, const QString& nextCursor)
-{
     const int previousSize = posts_.size();
-    for (const QVariant& value : items) {
-        QVariantMap item = value.toMap();
-        const QString id = item.value(QStringLiteral("id")).toString();
-        if (id.isEmpty()) {
-            continue;
-        }
-        bool duplicate = false;
-        for (const QVariant& existing : posts_) {
-            if (existing.toMap().value(QStringLiteral("id")).toString() == id) {
-                duplicate = true;
-                break;
+    const bool openNext = pendingNextAfterLoad_;
+    const bool unchanged = replacing_ && sameFirstPage(items);
+    if (!unchanged) {
+        QVariantList added;
+        for (const QVariant& value : items) {
+            QVariantMap item = value.toMap();
+            const QString id = item.value(QStringLiteral("id")).toString();
+            if (id.isEmpty() || (!replacing_ && indexOfPost(id) >= 0)) {
+                continue;
             }
+            item.insert(QStringLiteral("title"), feed_ == Feed::Sent
+                ? QStringLiteral("To ") + item.value(QStringLiteral("recipient")).toString()
+                : item.value(QStringLiteral("sender")).toString());
+            item.insert(QStringLiteral("preview"), QString());
+            item.insert(QStringLiteral("image"), QString());
+            item.insert(QStringLiteral("gif"), QString());
+            added.append(item);
         }
-        if (duplicate) {
-            continue;
+        if (replacing_) {
+            setCurrent(-1);
+            posts_.reset(added);
+        } else {
+            posts_.append(added);
         }
-        item.insert(QStringLiteral("preview"), item.value(QStringLiteral("preview")).toString());
-        item.insert(QStringLiteral("image"), QString());
-        item.insert(QStringLiteral("gif"), QString());
-        posts_.append(item);
-        if (!item.value(QStringLiteral("media")).toMap().isEmpty()) {
+        emit postsChanged();
+    }
+    nextCursor_ = nextCursor;
+    setError(QString());
+    finishLoading();
+
+    for (const QVariant& value : items) {
+        const QVariantMap item = value.toMap();
+        const QString id = item.value(QStringLiteral("id")).toString();
+        const int row = indexOfPost(id);
+        if (row >= 0 && !item.value(QStringLiteral("media")).toMap().isEmpty()
+            && posts_.at(row).value(QStringLiteral("preview")).toString().isEmpty()) {
             api_->fetchPreview(id);
         }
     }
-    nextCursor_ = nextCursor;
-    loading_ = false;
-    error_.clear();
-    emit postsChanged();
-    emit errorMessageChanged();
-    emit stateChanged();
-    if (pendingNextAfterLoad_ && posts_.size() > previousSize) {
-        pendingNextAfterLoad_ = false;
+    if (openNext && current_ >= 0 && posts_.size() > previousSize) {
         setSelected(previousSize);
-    } else {
-        pendingNextAfterLoad_ = false;
     }
 }
 
@@ -244,26 +291,14 @@ void BoardModel::handlePreviewReady(const QString& postId, const QString& dataUr
 void BoardModel::handleMediaReady(const QString& postId, const QString& contentType, const QString& dataUrl)
 {
     updatePost(postId, [&contentType, &dataUrl](QVariantMap& post) {
-        if (contentType.startsWith(QStringLiteral("image/gif"))) {
-            post.insert(QStringLiteral("gif"), dataUrl);
-        } else {
-            post.insert(QStringLiteral("image"), dataUrl);
-        }
-        post.insert(QStringLiteral("mediaLoaded"), true);
+        const bool gif = contentType.startsWith(QStringLiteral("image/gif"));
+        post.insert(gif ? QStringLiteral("gif") : QStringLiteral("image"), dataUrl);
     });
 }
 
-void BoardModel::handlePostDetail(const QString& postId, const QVariantMap& post)
+void BoardModel::handlePostDetail(const QString& postId, const QVariantMap& detail)
 {
-    updatePost(postId, [&post](QVariantMap& existing) {
-        for (auto iterator = post.constBegin(); iterator != post.constEnd(); ++iterator) {
-            if (iterator.key() == QStringLiteral("media") && existing.value(QStringLiteral("media")).toMap().isEmpty()) {
-                existing.insert(iterator.key(), iterator.value());
-            } else if (iterator.key() != QStringLiteral("media")) {
-                existing.insert(iterator.key(), iterator.value());
-            }
-        }
-    });
+    updatePost(postId, [&detail](QVariantMap& post) { post.insert(detail); });
 }
 
 void BoardModel::removePost(const QString& postId)
@@ -272,16 +307,16 @@ void BoardModel::removePost(const QString& postId)
     if (index < 0) {
         return;
     }
-    posts_.removeAt(index);
-    if (current_ == index) {
-        current_ = -1;
-        emit selectedChanged();
-    } else if (current_ > index) {
+    const bool wasSelected = current_ == index;
+    if (wasSelected) {
+        setCurrent(-1);
+    }
+    posts_.remove(index);
+    if (!wasSelected && current_ > index) {
         --current_;
         emit selectedChanged();
     }
     emit postsChanged();
-    emit stateChanged();
 }
 
 void BoardModel::updatePost(const QString& postId, const std::function<void(QVariantMap&)>& updater)
@@ -290,16 +325,19 @@ void BoardModel::updatePost(const QString& postId, const std::function<void(QVar
     if (index < 0) {
         return;
     }
-    QVariantMap post = posts_.at(index).toMap();
+    QVariantMap post = posts_.at(index);
     updater(post);
-    posts_[index] = post;
+    posts_.replace(index, post);
     emit postsChanged();
+    if (index == current_) {
+        emit currentChanged();
+    }
 }
 
 int BoardModel::indexOfPost(const QString& postId) const
 {
     for (int index = 0; index < posts_.size(); ++index) {
-        if (posts_.at(index).toMap().value(QStringLiteral("id")).toString() == postId) {
+        if (posts_.at(index).value(QStringLiteral("id")).toString() == postId) {
             return index;
         }
     }

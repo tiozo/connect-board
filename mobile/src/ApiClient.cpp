@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QMimeDatabase>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QUrl>
@@ -15,13 +16,8 @@
 
 namespace {
 
-QVariantMap accountSummary(const QJsonObject& object)
-{
-    QVariantMap summary;
-    summary.insert(QStringLiteral("id"), object.value(QStringLiteral("id")).toString());
-    summary.insert(QStringLiteral("displayName"), object.value(QStringLiteral("displayName")).toString());
-    return summary;
-}
+constexpr qint64 kMaxAttachmentBytes = 10 * 1024 * 1024;
+constexpr int kMaxNoteLength = 2000;
 
 }
 
@@ -44,31 +40,18 @@ void ApiClient::signIn(const QString& baseUrl, const QString& token)
         return;
     }
 
-    ++generation_;
-    abortReplies();
+    clearSession();
     baseUrl_ = normalized;
     token_ = trimmedToken.toUtf8();
-    accountId_.clear();
-    displayName_.clear();
-    email_.clear();
-    friends_.clear();
-    invitations_.clear();
-    previewCache_.clear();
-    mediaCache_.clear();
-    pendingKey_.clear();
-    pendingRecipient_.clear();
-    pendingNote_.clear();
-    pendingAttachmentPath_.clear();
-    pendingFingerprint_.clear();
-    setSendStatus(QStringLiteral("idle"));
-    setError(QString());
-    emit accountChanged();
-    emit friendsChanged();
-    emit invitationsChanged();
     refreshAccount();
 }
 
 void ApiClient::signOut()
+{
+    clearSession();
+}
+
+void ApiClient::clearSession()
 {
     ++generation_;
     abortReplies();
@@ -77,19 +60,46 @@ void ApiClient::signOut()
     displayName_.clear();
     email_.clear();
     friends_.clear();
+    blocks_.clear();
     invitations_.clear();
     previewCache_.clear();
     mediaCache_.clear();
+    clearPendingSend();
+    setSendStatus(QStringLiteral("idle"));
+    setError(QString());
+    emit accountChanged();
+    emit friendsChanged();
+    emit blocksChanged();
+    emit invitationsChanged();
+}
+
+void ApiClient::clearPendingSend()
+{
     pendingKey_.clear();
     pendingRecipient_.clear();
     pendingNote_.clear();
     pendingAttachmentPath_.clear();
     pendingFingerprint_.clear();
-    setSendStatus(QStringLiteral("idle"));
-    setError(QString());
-    emit accountChanged();
-    emit friendsChanged();
-    emit invitationsChanged();
+}
+
+void ApiClient::deleteAccount()
+{
+    if (!signedIn()) {
+        return;
+    }
+    requestJson(
+        QByteArrayLiteral("DELETE"),
+        QStringLiteral("/v1/me"),
+        {},
+        QStringLiteral("account-delete"),
+        [this](const ApiReply& reply) {
+            if (reply.status != 204) {
+                reportError(QStringLiteral("account-delete"), reply);
+                return;
+            }
+            signOut();
+            emit accountDeleted();
+        });
 }
 
 void ApiClient::refreshAccount()
@@ -110,15 +120,9 @@ void ApiClient::refreshAccount()
                 setError(QString());
                 emit accountChanged();
                 loadFriends();
+                loadBlocks();
                 loadInvitations();
                 return;
-            }
-            if (reply.status == 401) {
-                token_.clear();
-                accountId_.clear();
-                displayName_.clear();
-                email_.clear();
-                emit accountChanged();
             }
             reportError(QStringLiteral("account"), reply);
         });
@@ -156,6 +160,34 @@ void ApiClient::loadFriends()
         });
 }
 
+void ApiClient::loadBlocks()
+{
+    if (!signedIn()) {
+        return;
+    }
+    requestJson(
+        QByteArrayLiteral("GET"),
+        QStringLiteral("/v1/blocks"),
+        {},
+        QStringLiteral("blocks"),
+        [this](const ApiReply& reply) {
+            if (reply.status != 200) {
+                reportError(QStringLiteral("blocks"), reply);
+                return;
+            }
+            QVariantList items;
+            const QJsonArray array = reply.json.value(QStringLiteral("items")).toArray();
+            for (const QJsonValue& value : array) {
+                const QJsonObject account = value.toObject().value(QStringLiteral("account")).toObject();
+                items.append(QVariantMap{
+                    {QStringLiteral("accountId"), account.value(QStringLiteral("id")).toString()},
+                    {QStringLiteral("displayName"), account.value(QStringLiteral("displayName")).toString()}});
+            }
+            blocks_ = items;
+            emit blocksChanged();
+        });
+}
+
 void ApiClient::loadInvitations()
 {
     if (!signedIn()) {
@@ -180,7 +212,7 @@ void ApiClient::loadInvitations()
                 item.insert(QStringLiteral("code"), object.value(QStringLiteral("code")).toString());
                 item.insert(QStringLiteral("status"), object.value(QStringLiteral("status")).toString());
                 item.insert(QStringLiteral("createdAt"), object.value(QStringLiteral("createdAt")).toString());
-                item.insert(QStringLiteral("expiresAt"), object.value(QStringLiteral("expiresAt")).toString());
+                item.insert(QStringLiteral("expiresAt"), formatTime(object.value(QStringLiteral("expiresAt")).toString()));
                 items.append(item);
             }
             invitations_ = items;
@@ -208,7 +240,7 @@ void ApiClient::createInvitation()
             item.insert(QStringLiteral("code"), reply.json.value(QStringLiteral("code")).toString());
             item.insert(QStringLiteral("status"), reply.json.value(QStringLiteral("status")).toString());
             item.insert(QStringLiteral("createdAt"), reply.json.value(QStringLiteral("createdAt")).toString());
-            item.insert(QStringLiteral("expiresAt"), reply.json.value(QStringLiteral("expiresAt")).toString());
+            item.insert(QStringLiteral("expiresAt"), formatTime(reply.json.value(QStringLiteral("expiresAt")).toString()));
             invitations_.prepend(item);
             emit invitationsChanged();
             emit invitationCreated(item.value(QStringLiteral("code")).toString());
@@ -260,7 +292,7 @@ void ApiClient::previewInvitation(const QString& code)
             emit invitationPreviewed(
                 true,
                 inviter.value(QStringLiteral("displayName")).toString(),
-                reply.json.value(QStringLiteral("expiresAt")).toString(),
+                formatTime(reply.json.value(QStringLiteral("expiresAt")).toString()),
                 code);
         });
 }
@@ -333,6 +365,8 @@ void ApiClient::blockAccount(const QString& accountId)
                 }
             }
             emit friendsChanged();
+            loadBlocks();
+            emit relationshipsChanged();
         });
 }
 
@@ -349,7 +383,10 @@ void ApiClient::unblockAccount(const QString& accountId)
         [this](const ApiReply& reply) {
             if (reply.status != 204) {
                 reportError(QStringLiteral("unblock"), reply);
+                return;
             }
+            loadBlocks();
+            emit relationshipsChanged();
         });
 }
 
@@ -451,6 +488,10 @@ void ApiClient::fetchPost(const QString& postId)
         {},
         QStringLiteral("post-detail"),
         [this, postId](const ApiReply& reply) {
+            if (reply.status == 404) {
+                emit postUnavailable(postId);
+                return;
+            }
             if (reply.status != 200) {
                 reportError(QStringLiteral("post-detail"), reply);
                 return;
@@ -534,27 +575,37 @@ void ApiClient::fetchMedia(const QString& postId)
         });
 }
 
-void ApiClient::sendPost(const QString& recipientId, const QString& note, const QString& attachmentPath)
+void ApiClient::sendPost(const QString& recipientId, const QString& rawNote, const QString& attachmentPath)
 {
     if (!signedIn()) {
         setError(QStringLiteral("Sign in before sending."));
         return;
     }
 
-    QByteArray attachmentBytes;
-    QString attachmentName;
-    QByteArray attachmentType;
+    if (sendStatus_ == QStringLiteral("pending")) {
+        return;
+    }
+
+    // "invalid" means nothing was sent and retrying unchanged content cannot help.
+    const auto reject = [this](const QString& message) {
+        setSendStatus(QStringLiteral("invalid"));
+        setError(message);
+    };
+    const QString note = rawNote.trimmed().isEmpty() ? QString() : rawNote;
+    if (noteLength(note) > kMaxNoteLength) {
+        reject(QStringLiteral("Notes can have up to 2,000 characters."));
+        return;
+    }
+    Attachment attachment;
     if (!attachmentPath.trimmed().isEmpty()) {
-        QFile file(attachmentPath.trimmed());
-        if (!file.open(QIODevice::ReadOnly)) {
-            setSendStatus(QStringLiteral("failed"));
-            setError(QStringLiteral("Unable to read the selected attachment."));
+        attachment = readAttachment(attachmentPath);
+        if (!attachment.error.isEmpty()) {
+            reject(attachment.error);
             return;
         }
-        attachmentBytes = file.readAll();
-        file.close();
-        attachmentName = QFileInfo(attachmentPath.trimmed()).fileName();
-        attachmentType = attachmentContentType(attachmentPath.trimmed()).toUtf8();
+    } else if (note.isEmpty()) {
+        reject(QStringLiteral("Write a note or attach a picture."));
+        return;
     }
 
     QCryptographicHash fingerprintHash(QCryptographicHash::Sha256);
@@ -562,7 +613,7 @@ void ApiClient::sendPost(const QString& recipientId, const QString& note, const 
     fingerprintHash.addData(QByteArray(1, '\0'));
     fingerprintHash.addData(note.toUtf8());
     fingerprintHash.addData(QByteArray(1, '\0'));
-    fingerprintHash.addData(attachmentBytes);
+    fingerprintHash.addData(attachment.bytes);
     const QByteArray fingerprint = fingerprintHash.result();
 
     if (pendingKey_.isEmpty() || pendingFingerprint_ != fingerprint) {
@@ -584,12 +635,12 @@ void ApiClient::sendPost(const QString& recipientId, const QString& note, const 
         body += QByteArrayLiteral("Content-Disposition: form-data; name=\"note\"\r\n\r\n");
         body += note.toUtf8() + QByteArrayLiteral("\r\n");
     }
-    if (!attachmentBytes.isEmpty()) {
+    if (!attachment.bytes.isEmpty()) {
         body += QByteArrayLiteral("--") + boundary + QByteArrayLiteral("\r\n");
         body += QByteArrayLiteral("Content-Disposition: form-data; name=\"attachment\"; filename=\"")
-            + attachmentName.toUtf8().replace('"', QByteArrayLiteral("_")) + QByteArrayLiteral("\"\r\n");
-        body += QByteArrayLiteral("Content-Type: ") + attachmentType + QByteArrayLiteral("\r\n\r\n");
-        body += attachmentBytes + QByteArrayLiteral("\r\n");
+            + attachment.name.toUtf8() + QByteArrayLiteral("\"\r\n");
+        body += QByteArrayLiteral("Content-Type: ") + attachment.contentType + QByteArrayLiteral("\r\n\r\n");
+        body += attachment.bytes + QByteArrayLiteral("\r\n");
     }
     body += QByteArrayLiteral("--") + boundary + QByteArrayLiteral("--\r\n");
 
@@ -606,8 +657,7 @@ void ApiClient::sendPost(const QString& recipientId, const QString& note, const 
             if (response.status == 201 || response.status == 200) {
                 const QString postId = response.json.value(QStringLiteral("id")).toString();
                 setSendStatus(QStringLiteral("success"));
-                pendingKey_.clear();
-                pendingFingerprint_.clear();
+                clearPendingSend();
                 emit sendSucceeded(postId, response.status == 200);
                 return;
             }
@@ -632,6 +682,13 @@ void ApiClient::retrySend()
     sendPost(pendingRecipient_, pendingNote_, pendingAttachmentPath_);
 }
 
+void ApiClient::resetSendStatus()
+{
+    if (sendStatus_ != QStringLiteral("pending")) {
+        setSendStatus(QStringLiteral("idle"));
+    }
+}
+
 void ApiClient::hidePost(const QString& postId)
 {
     if (!signedIn()) {
@@ -643,6 +700,10 @@ void ApiClient::hidePost(const QString& postId)
         {},
         QStringLiteral("hide"),
         [this, postId](const ApiReply& reply) {
+            if (reply.status == 404) {
+                emit postUnavailable(postId);
+                return;
+            }
             if (reply.status != 204) {
                 reportError(QStringLiteral("hide"), reply);
                 return;
@@ -662,6 +723,10 @@ void ApiClient::retractPost(const QString& postId)
         {},
         QStringLiteral("retract"),
         [this, postId](const ApiReply& reply) {
+            if (reply.status == 404) {
+                emit postUnavailable(postId);
+                return;
+            }
             if (reply.status != 204) {
                 reportError(QStringLiteral("retract"), reply);
                 return;
@@ -770,6 +835,17 @@ void ApiClient::requestJson(
 
 void ApiClient::reportError(const QString& operation, const ApiReply& reply)
 {
+    if (reply.status == 401) {
+        const bool hadAccount = signedIn();
+        clearSession();
+        const QString message = hadAccount
+            ? QStringLiteral("Your session expired. Sign in again.")
+            : QStringLiteral("Sign-in failed. Check the server and access token.");
+        setError(message);
+        emit errorOccurred(operation, QStringLiteral("unauthorized"), message);
+        return;
+    }
+
     QString code = reply.json.value(QStringLiteral("code")).toString();
     if (code.isEmpty()) {
         code = reply.status == 0 ? QStringLiteral("network_error") : QStringLiteral("request_failed");
@@ -842,20 +918,65 @@ QString ApiClient::formatTime(const QString& iso)
     if (!parsed.isValid()) {
         return iso;
     }
-    return parsed.toLocalTime().toString(QStringLiteral("hh:mm"));
+    const QDateTime local = parsed.toLocalTime();
+    const QDate today = QDate::currentDate();
+    if (local.date() == today) {
+        return local.toString(QStringLiteral("hh:mm"));
+    }
+    return local.toString(local.date().year() == today.year()
+        ? QStringLiteral("d MMM, hh:mm")
+        : QStringLiteral("d MMM yyyy"));
 }
 
-QString ApiClient::attachmentContentType(const QString& path)
+ApiClient::Attachment ApiClient::readAttachment(const QString& path)
 {
-    const QString suffix = QFileInfo(path).suffix().toLower();
-    if (suffix == QStringLiteral("jpg") || suffix == QStringLiteral("jpeg")) {
-        return QStringLiteral("image/jpeg");
+    Attachment attachment;
+    const QString trimmed = path.trimmed();
+    const QUrl url(trimmed);
+    // File pickers return URLs. Android content:// URLs are opened by QFile as they are.
+    const QString fileName = url.isLocalFile() ? url.toLocalFile() : trimmed;
+    QFile file(fileName);
+    if (!file.open(QIODevice::ReadOnly)) {
+        attachment.error = QStringLiteral("Unable to read the selected file.");
+        return attachment;
     }
-    if (suffix == QStringLiteral("png")) {
-        return QStringLiteral("image/png");
+    attachment.bytes = file.read(kMaxAttachmentBytes + 1);
+    if (attachment.bytes.isEmpty()) {
+        attachment.error = QStringLiteral("The selected file is empty.");
+        return attachment;
     }
-    if (suffix == QStringLiteral("gif")) {
-        return QStringLiteral("image/gif");
+    if (attachment.bytes.size() > kMaxAttachmentBytes) {
+        attachment.error = QStringLiteral("Pictures can be up to 10 MB.");
+        return attachment;
     }
-    return QStringLiteral("application/octet-stream");
+    const QString type = QMimeDatabase().mimeTypeForData(attachment.bytes).name();
+    if (type != QStringLiteral("image/jpeg") && type != QStringLiteral("image/png") && type != QStringLiteral("image/gif")) {
+        attachment.error = QStringLiteral("Choose a JPEG, PNG or animated GIF.");
+        return attachment;
+    }
+    attachment.contentType = type.toLatin1();
+    for (const QChar character : QFileInfo(fileName).fileName()) {
+        // Quotes, backslashes and control characters would break the multipart header.
+        const bool unsafe = character == QLatin1Char('"') || character == QLatin1Char('\\') || character.category() == QChar::Other_Control;
+        attachment.name.append(unsafe ? QLatin1Char('_') : character);
+    }
+    if (attachment.name.isEmpty()) {
+        attachment.name = QStringLiteral("picture");
+    }
+    return attachment;
+}
+
+QVariantMap ApiClient::inspectAttachment(const QString& path) const
+{
+    const Attachment attachment = readAttachment(path);
+    return {
+        {QStringLiteral("ok"), attachment.error.isEmpty()},
+        {QStringLiteral("error"), attachment.error},
+        {QStringLiteral("name"), attachment.name},
+        {QStringLiteral("sizeBytes"), attachment.bytes.size()}};
+}
+
+int ApiClient::noteLength(const QString& note) const
+{
+    return static_cast<int>(note.toUcs4().size());
 }
