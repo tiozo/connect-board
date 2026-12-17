@@ -56,8 +56,10 @@ info:
       or an attachment with an optional nonblank note. Attachments are JPEG, PNG, or
       animated GIF (at least two frames) up to 10 MiB (10,485,760 bytes). GIF animation is
       preserved in the full-media response.
-    - Media is decoded under service limits, location metadata is removed, and a still JPEG
-      preview is generated. Unsupported, malformed, multi-frame non-GIF, or over-limit
+    - Media is decoded under service limits and location metadata is removed. Stills are
+      scaled down to fit 2,048 x 2,048 pixels, and a JPEG preview fitting 480 x 480 pixels is
+      generated. A large PNG without transparency may be stored as JPEG, so the returned
+      `kind`, `contentType`, and dimensions can differ from the upload. Unsupported, malformed, multi-frame non-GIF, or over-limit
       decodes are rejected before publication. The sender's exact bytes are compared for
       idempotency.
     - Error bodies use one `Error` schema. Access-controlled post operations return the
@@ -493,7 +495,7 @@ paths:
         points), one `attachment` (JPEG, PNG, or animated GIF up to 10 MiB), or both.
 
         For media, the service stages the upload privately, validates and decodes it under
-        resource limits, strips location metadata, and generates a still preview. It
+        resource limits, scales large stills down, strips location metadata, and generates a still preview. It
         rechecks friendship and blocks in the publication transaction, then commits the
         post and media reference together. A failure returns an error and never exposes a
         partial post or marks it delivered.

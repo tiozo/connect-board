@@ -34,6 +34,7 @@ The server binary requires `CB_DATABASE_URL`, `CB_AUTH_ISSUER`, `CB_AUTH_AUDIENC
 - Idempotency: identical retry returns `200` with original post, `Location`, and `Idempotency-Replayed: true`; changed recipient or note returns `409 idempotency_conflict` with `idempotencyKey`; sender-scoped key reuse is accepted.
 - Feed queries: received/sent newest-first `(createdAt DESC, id DESC)`, default 24/max 50 limits, HMAC-signed cursors bound to list and account, tamper/wrong-list/wrong-account rejection, and new-post insertion during pagination with no duplicates or skipped older posts.
 - Private media: JPEG/PNG re-encoding with metadata stripping, animated GIF validation and metadata stripping, still JPEG previews, content-type/format/size/frame/decode-dimension limits, malformed-file rejection, storage failure without visible partial posts, authorized preview/media proxying with no storage details, and `private, no-store`/`nosniff` headers.
+- Stored sizes: stills fit 2048 px and previews 480 px, rotation is kept, screenshots stay PNG, and large opaque PNGs become JPEG.
 - Lifecycle: recipient hide (204 idempotent, sender/third 404), sender retract (204 idempotent, purge job scheduling, record retention), blocked reads, and cleanup purging retracted/deleted media plus stale abandoned uploads and aged orphan files.
 - Race of account deletion with media send, verified to leave deleted accounts inaccessible, no visible posts, and all associated live media purged by cleanup.
 

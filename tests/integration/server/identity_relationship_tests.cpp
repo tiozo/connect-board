@@ -164,6 +164,7 @@ private slots:
     void locationMetadata_data();
     void locationMetadata();
     void deletionAndCleanup();
+    void picturesAreStoredSmaller();
     void privacyMatrix_data();
     void privacyMatrix();
 
@@ -2164,6 +2165,73 @@ void IdentityRelationshipTests::deletionAndCleanup() {
     QCOMPARE(scalar(QByteArrayLiteral("SELECT (purged_at IS NOT NULL)::text FROM media WHERE id = $1::uuid"), {stagedMediaId.toUtf8()}), QStringLiteral("true"));
     QCOMPARE(scalar(QByteArrayLiteral("SELECT count(*)::text FROM media_purge_jobs WHERE media_id = $1::uuid AND reason = 'abandoned_upload' AND completed_at IS NOT NULL"), {stagedMediaId.toUtf8()}), QStringLiteral("1"));
     QFile::remove(orphanNew);
+}
+
+void IdentityRelationshipTests::picturesAreStoredSmaller() {
+    const auto alice = bootstrapUser(QStringLiteral("shrink-alice"), QStringLiteral("Alice"));
+    const auto bob = bootstrapUser(QStringLiteral("shrink-bob"), QStringLiteral("Bob"));
+    QVERIFY(alice && bob && makeFriends(*alice, *bob));
+    const auto bytesOf = [](const QImage& image, const char* format) {
+        QBuffer buffer;
+        return buffer.open(QIODevice::WriteOnly) && image.save(&buffer, format) ? buffer.data() : QByteArray();
+    };
+    int key = 0;
+    // Sends a picture and returns what comes back: its metadata, the picture and the preview.
+    struct Stored { QJsonObject media; QImage full; QImage preview; };
+    const auto store = [&](const QByteArray& bytes, const QByteArray& type) {
+        const auto post = sendMedia(alice->token, uuidForIndex(++key).toLatin1(), bob->id, {}, false, bytes, type);
+        const QString path = QStringLiteral("/v1/posts/") + post.json.value("id").toString();
+        const auto full = request("GET", path + "/media", bob->token);
+        Stored stored{post.json.value("media").toObject(), QImage::fromData(full.raw), QImage::fromData(request("GET", path + "/preview", bob->token).raw)};
+        if (post.status != 201 || full.raw.size() != stored.media.value("sizeBytes").toInt()
+            || stored.full.size() != QSize(stored.media.value("width").toInt(), stored.media.value("height").toInt())) {
+            return Stored{};
+        }
+        return stored;
+    };
+
+    const Stored wide = store(makeImageBytes("jpeg", 4000, 3000, Qt::red), "image/jpeg");
+    QCOMPARE(wide.full.size(), QSize(2048, 1536));
+    QCOMPARE(wide.preview.size(), QSize(480, 360));
+    const Stored tall = store(makeImageBytes("jpeg", 1000, 4000, Qt::red), "image/jpeg");
+    QCOMPARE(tall.full.size(), QSize(512, 2048));
+    QCOMPARE(tall.preview.size(), QSize(120, 480));
+    const Stored thin = store(makeImageBytes("png", 8000, 1, Qt::red), "image/png");
+    QCOMPARE(thin.full.size(), QSize(2048, 1));
+    QCOMPARE(thin.preview.size(), QSize(480, 1));
+    const Stored small = store(makeImageBytes("jpeg", 300, 200, Qt::red), "image/jpeg");
+    QCOMPARE(small.full.size(), QSize(300, 200));
+    QCOMPARE(small.preview.size(), QSize(300, 200));
+
+    // Photos rotated by their metadata keep their orientation after shrinking.
+    QBuffer rotated;
+    QVERIFY(rotated.open(QIODevice::WriteOnly));
+    QImageWriter writer(&rotated, "jpeg");
+    writer.setTransformation(QImageIOHandler::TransformationRotate90);
+    QImage landscape(3000, 1500, QImage::Format_RGB32);
+    landscape.fill(Qt::red);
+    QVERIFY(writer.write(landscape));
+    QCOMPARE(store(rotated.data(), "image/jpeg").full.size(), QSize(1024, 2048));
+
+    // A screenshot stays PNG. A photo saved as PNG becomes JPEG, unless it has transparency.
+    const Stored screenshot = store(makeImageBytes("png", 1080, 2400, Qt::blue), "image/png");
+    QCOMPARE(screenshot.media.value("contentType").toString(), QStringLiteral("image/png"));
+    QCOMPARE(screenshot.full.size(), QSize(921, 2048));
+    QImage noise(900, 900, QImage::Format_ARGB32);
+    quint32 state = 1;
+    for (int y = 0; y < noise.height(); ++y) {
+        for (int x = 0; x < noise.width(); ++x) {
+            state = state * 1664525u + 1013904223u;
+            noise.setPixel(x, y, (state >> 8) | 0xff000000u);
+        }
+    }
+    const Stored photo = store(bytesOf(noise, "png"), "image/png");
+    QCOMPARE(photo.media.value("kind").toString(), QStringLiteral("jpeg"));
+    QCOMPARE(photo.media.value("contentType").toString(), QStringLiteral("image/jpeg"));
+    noise.setPixel(5, 5, qRgba(0, 0, 0, 0));
+    const Stored sticker = store(bytesOf(noise, "png"), "image/png");
+    QCOMPARE(sticker.media.value("kind").toString(), QStringLiteral("png"));
+    QCOMPARE(qAlpha(sticker.full.pixel(5, 5)), 0);
 }
 
 void IdentityRelationshipTests::privacyMatrix_data() {

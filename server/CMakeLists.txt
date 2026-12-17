@@ -18,6 +18,8 @@ add_library(connectboard_server_lib STATIC
     src/identity.h
     src/media.cpp
     src/media.h
+    src/media_processors.cpp
+    src/media_processors.h
     src/multipart.cpp
     src/multipart.h
     src/posts.cpp
