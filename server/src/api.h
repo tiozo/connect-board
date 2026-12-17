@@ -21,7 +21,7 @@ struct ApiRequest {
 
 class Api {
 public:
-    Api(QString databaseUrl, AuthConfig authConfig, QByteArray cursorSecret, QString mediaRoot);
+    Api(QString databaseUrl, AuthConfig authConfig, QByteArray cursorSecret, QString mediaRoot, SendLimits limits = {});
 
     bool validate(QString* error = nullptr) const;
     bool registerRoutes(QHttpServer& server);

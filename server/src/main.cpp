@@ -51,7 +51,23 @@ int main(int argc, char** argv) {
     authConfig.audience = audience;
     authConfig.publicKeyPem = publicKeyPem;
 
-    Api api(databaseUrl, authConfig, cursorSecret, mediaRoot);
+    SendLimits limits;
+    bool postLimitOk = true;
+    bool mediaLimitOk = true;
+    const QString postLimit = environmentValue("CB_DAILY_POST_LIMIT");
+    const QString mediaLimit = environmentValue("CB_DAILY_MEDIA_BYTES");
+    if (!postLimit.isEmpty()) {
+        limits.posts = postLimit.toInt(&postLimitOk);
+    }
+    if (!mediaLimit.isEmpty()) {
+        limits.mediaBytes = mediaLimit.toLongLong(&mediaLimitOk);
+    }
+    if (!postLimitOk || !mediaLimitOk || limits.posts < 1 || limits.mediaBytes < 1) {
+        qCritical("Invalid sending limit.");
+        return 1;
+    }
+
+    Api api(databaseUrl, authConfig, cursorSecret, mediaRoot, limits);
     QString validationError;
     if (!api.validate(&validationError)) {
         qCritical("Invalid authentication configuration: %s", validationError.toUtf8().constData());

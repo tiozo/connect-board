@@ -155,6 +155,30 @@ ApiResult friendshipRequired() {
     return errorResult(403, QStringLiteral("friendship_required"), QStringLiteral("A current mutual friendship is required to send."));
 }
 
+// Returns the refusal when one more post of this size would pass the sender's 24-hour limit.
+// Retracted and hidden posts still count until they expire.
+std::optional<ApiResult> sendingLimitReached(
+    PgConnection& connection,
+    const Account& caller,
+    const SendLimits& limits,
+    qint64 mediaBytes) {
+    PgResult used = connection.execParams(
+        QByteArrayLiteral("SELECT count(*), COALESCE(sum(m.size_bytes), 0), COALESCE(ceil(EXTRACT(EPOCH FROM min(p.created_at) + interval '24 hours' - now())), 1)::int FROM posts p LEFT JOIN media m ON m.id = p.media_id WHERE p.sender_id = $1::uuid AND ") + kPostIsLive,
+        {caller.id.toUtf8()});
+    if (!used.ok() || used.rows() != 1) {
+        return internalErrorResult();
+    }
+    const bool tooMany = used.value(0, 0).toLongLong() >= limits.posts;
+    if (!tooMany && used.value(0, 1).toLongLong() + mediaBytes <= limits.mediaBytes) {
+        return std::nullopt;
+    }
+    ApiResult result = errorResult(429, QStringLiteral("rate_limited"), tooMany
+        ? QStringLiteral("You have reached the limit for posts sent in 24 hours. Try again later.")
+        : QStringLiteral("You have reached the limit for pictures sent in 24 hours. Try again later."));
+    result.headers.append({QByteArrayLiteral("Retry-After"), used.value(0, 2).toLatin1()});
+    return result;
+}
+
 ApiResult idempotencyConflict(const QString& key) {
     ApiResult result = errorResult(409, QStringLiteral("idempotency_conflict"), QStringLiteral("Idempotency-Key was already used with different request content."));
     result.body.insert(QStringLiteral("idempotencyKey"), key);
@@ -333,9 +357,10 @@ struct StoredFilesGuard {
 
 }
 
-PostService::PostService(QByteArray cursorSecret, QString mediaRoot)
+PostService::PostService(QByteArray cursorSecret, QString mediaRoot, SendLimits limits)
     : cursorCodec_(std::move(cursorSecret))
-    , storage_(std::move(mediaRoot)) {}
+    , storage_(std::move(mediaRoot))
+    , limits_(limits) {}
 
 ApiResult PostService::createPost(PgConnection& connection, const Account& caller, const SendPostInput& input) {
     if (!isValidUuid(input.idempotencyKey)) {
@@ -382,6 +407,11 @@ ApiResult PostService::createPost(PgConnection& connection, const Account& calle
         return validationError(QStringLiteral("Provide a nonblank note or a valid attachment."));
     }
 
+    // Checked before any picture work, and again below where parallel sends cannot slip past.
+    if (const auto refused = sendingLimitReached(connection, caller, limits_, 0)) {
+        return *refused;
+    }
+
     ProcessedMedia processed;
     if (input.hasAttachment) {
         MediaProcessResult result = processAttachment(input.attachmentContentType, input.attachmentBytes);
@@ -410,6 +440,18 @@ ApiResult PostService::createPost(PgConnection& connection, const Account& calle
     if (!lockAndAuthorizeSend(connection, caller.id, input.recipientId)) {
         transaction.rollback();
         return friendshipRequired();
+    }
+
+    // One account's sends take turns from here to the commit.
+    PgResult turn = connection.execParams(
+        QByteArrayLiteral("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"),
+        {QByteArrayLiteral("send:") + caller.id.toUtf8()});
+    if (!turn.ok()) {
+        return internalErrorResult();
+    }
+    if (const auto refused = sendingLimitReached(connection, caller, limits_, processed.sizeBytes)) {
+        transaction.rollback();
+        return *refused;
     }
 
     PgResult recipient = connection.execParams(

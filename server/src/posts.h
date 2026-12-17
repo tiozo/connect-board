@@ -20,9 +20,15 @@ struct SendPostInput {
     QString attachmentFilename;
 };
 
+// How much one account may send in any 24 hours.
+struct SendLimits {
+    int posts = 100;
+    qint64 mediaBytes = 200 * 1024 * 1024;
+};
+
 class PostService {
 public:
-    PostService(QByteArray cursorSecret, QString mediaRoot);
+    PostService(QByteArray cursorSecret, QString mediaRoot, SendLimits limits = {});
 
     ApiResult createPost(PgConnection& connection, const Account& caller, const SendPostInput& input);
     ApiResult listReceived(PgConnection& connection, const Account& caller, int limit, const QString& cursor);
@@ -36,4 +42,5 @@ public:
 private:
     CursorCodec cursorCodec_;
     MediaStorage storage_;
+    SendLimits limits_;
 };

@@ -167,6 +167,7 @@ private slots:
     void postsAreDeletedAfterOneDay();
     void cleanupContinuesPastStuckFiles();
     void picturesAreStoredSmaller();
+    void sendingLimits();
     void privacyMatrix_data();
     void privacyMatrix();
 
@@ -2341,6 +2342,64 @@ void IdentityRelationshipTests::picturesAreStoredSmaller() {
     const Stored sticker = store(bytesOf(noise, "png"), "image/png");
     QCOMPARE(sticker.media.value("kind").toString(), QStringLiteral("png"));
     QCOMPARE(qAlpha(sticker.full.pixel(5, 5)), 0);
+}
+
+void IdentityRelationshipTests::sendingLimits() {
+    AuthConfig auth;
+    auth.issuer = issuer_;
+    auth.audience = audience_;
+    auth.publicKeyPem = publicKeyPem_;
+    const QByteArray png = makeImageBytes("png", 8, 6, Qt::blue);
+    const auto alice = bootstrapUser(QStringLiteral("limit-alice"), QStringLiteral("Alice"));
+    const auto bob = bootstrapUser(QStringLiteral("limit-bob"), QStringLiteral("Bob"));
+    QVERIFY(alice && bob && makeFriends(*alice, *bob));
+    const auto sample = sendMedia(bob->token, uuidForIndex(1).toLatin1(), alice->id, {}, false, png, "image/png");
+    QCOMPARE(sample.status, 201);
+    const int pictureBytes = sample.json.value("media").toObject().value("sizeBytes").toInt();
+
+    const quint16 mainPort = port_;
+    const auto restorePort = qScopeGuard([&]() { port_ = mainPort; });
+    // Three posts, and room for two pictures.
+    Api api(databaseUrl_, auth, QByteArrayLiteral("server-test-cursor-secret-0123456789"), mediaDir_.path(), {3, 2 * pictureBytes});
+    QHttpServer server;
+    QVERIFY(api.registerRoutes(server));
+    auto* tcpServer = new QTcpServer();
+    QVERIFY(tcpServer->listen(QHostAddress::LocalHost, 0) && server.bind(tcpServer));
+    port_ = tcpServer->serverPort();
+
+    QCOMPARE(sendMedia(alice->token, uuidForIndex(1).toLatin1(), bob->id, {}, false, png, "image/png").status, 201);
+    const auto second = sendMedia(alice->token, uuidForIndex(2).toLatin1(), bob->id, {}, false, png, "image/png");
+    QCOMPARE(second.status, 201);
+    const int files = QDir(mediaDir_.path()).entryList(QDir::Files).size();
+    const auto tooLarge = sendMedia(alice->token, uuidForIndex(3).toLatin1(), bob->id, {}, false, png, "image/png");
+    QCOMPARE(tooLarge.status, 429);
+    QCOMPARE(tooLarge.json.value("code").toString(), QStringLiteral("rate_limited"));
+    QCOMPARE(QDir(mediaDir_.path()).entryList(QDir::Files).size(), files);
+    QCOMPARE(sendNote(alice->token, uuidForIndex(4).toLatin1(), bob->id, "Notes still fit").status, 201);
+    QCOMPARE(sendNote(alice->token, uuidForIndex(5).toLatin1(), bob->id, "Fourth").status, 429);
+
+    // Retrying a delivered post still works, retracting frees nothing, and others are unaffected.
+    QCOMPARE(sendNote(alice->token, uuidForIndex(4).toLatin1(), bob->id, "Notes still fit").status, 200);
+    QCOMPARE(request("POST", QStringLiteral("/v1/posts/%1/retract").arg(second.json.value("id").toString()), alice->token).status, 204);
+    QCOMPARE(sendNote(alice->token, uuidForIndex(5).toLatin1(), bob->id, "Fourth").status, 429);
+    QCOMPARE(sendNote(bob->token, uuidForIndex(2).toLatin1(), alice->id, "Hello").status, 201);
+
+    // Room returns as posts pass 24 hours, and parallel sends cannot overrun it.
+    QString error;
+    PgConnection connection = PgConnection::open(databaseUrl_, &error);
+    QVERIFY2(connection.isOpen(), qPrintable(error));
+    QVERIFY(connection.execParams("UPDATE posts SET created_at = now() - interval '24 hours' WHERE id = $1::uuid", {second.json.value("id").toString().toUtf8()}).ok());
+    QList<QNetworkReply*> replies;
+    for (int index = 10; index < 14; ++index) {
+        replies.append(startSendMedia(alice->token, uuidForIndex(index).toLatin1(), bob->id, {}, false, png, "image/png"));
+    }
+    int delivered = 0;
+    for (QNetworkReply* reply : replies) {
+        const int status = finishReply(reply).status;
+        QVERIFY(status == 201 || status == 429);
+        delivered += status == 201;
+    }
+    QCOMPARE(delivered, 1);
 }
 
 void IdentityRelationshipTests::privacyMatrix_data() {

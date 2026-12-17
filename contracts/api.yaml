@@ -54,6 +54,10 @@ info:
       original post representation without creating a duplicate. Reusing it with changed
       content returns `409 idempotency_conflict`. Keys are remembered for as long as the
       post they created.
+    - Each account may send a limited number of posts and media bytes in any 24 hours (100
+      posts and 200 MiB by default). Retracted posts count until they expire; retries of a
+      delivered post do not. Beyond the limit, sending returns `429 rate_limited` with
+      `Retry-After`.
 
     ## Media and errors
     - A send contains a nonblank note of at most 2,000 Unicode code points, one attachment,

@@ -18,6 +18,8 @@ For a registry, push `connect-board-server:staging` and update `deploy/k8s/kusto
 
 The image contains `connectboard-server`, `connectboard-cleanup`, `connectboard-migrate`, `connect-board-backup`, and `connect-board-restore`. The server runs as UID 10001 with media under `/var/lib/connect-board/media`.
 
+Optional server settings: `CB_DAILY_POST_LIMIT` (default 100) and `CB_DAILY_MEDIA_BYTES` (default 209715200) set how much one account may send in any 24 hours.
+
 ## Post lifetime
 
 Posts exist for 24 hours. The server refuses them from that moment, and the `connect-board-cleanup` CronJob deletes the post, its records and its files within the next 15 minutes. `connect-board-orphan-files` runs daily and also removes files that nothing refers to. Backups leave out posts, media and purge jobs. Don't take snapshots of the PostgreSQL or media volumes, because those would keep posts for longer.

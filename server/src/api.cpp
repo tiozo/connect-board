@@ -186,12 +186,12 @@ bool parsePagination(const ApiRequest& request, int* limit, QString* cursor, Api
 
 }
 
-Api::Api(QString databaseUrl, AuthConfig authConfig, QByteArray cursorSecret, QString mediaRoot)
+Api::Api(QString databaseUrl, AuthConfig authConfig, QByteArray cursorSecret, QString mediaRoot, SendLimits limits)
     : databaseUrl_(std::move(databaseUrl))
     , cursorSecret_(std::move(cursorSecret))
     , mediaRoot_(std::move(mediaRoot))
     , verifier_(std::move(authConfig))
-    , posts_(cursorSecret_, mediaRoot_) {}
+    , posts_(cursorSecret_, mediaRoot_, limits) {}
 
 bool Api::validate(QString* error) const {
     if (cursorSecret_.size() < 16) {

@@ -29,14 +29,16 @@ Prepare outside the repository:
 
 2. **50-user ring friendships:** ring account `i` must be mutually connected to ring account `(i + 1) mod 50` (account 49 is connected to account 0). Preflight calls `GET /v1/me` and `GET /v1/friends` for every account and aborts if any identity or ring link is missing.
 
-3. **Seeded walls:** seed at least 1,000 received posts per ring account externally. Preflight walks at least 20 pages per account with `limit=50`, verifying distinct UUIDs and non-increasing timestamps. Public timestamps omit microseconds, so the server integration suite checks exact tie ordering. Setup timeout is 20 minutes.
+3. **Sending limit:** the workload sends far more than the default 100 posts and 200 MiB per account. On the staging server used for this test, set `CB_DAILY_POST_LIMIT` and `CB_DAILY_MEDIA_BYTES` high enough, then restore the defaults.
 
-4. Fixtures:
+4. **Seeded walls:** seed at least 1,000 received posts per ring account externally. Posts disappear after 24 hours, so seed them shortly before the run. Preflight walks at least 20 pages per account with `limit=50`, verifying distinct UUIDs and non-increasing timestamps. Public timestamps omit microseconds, so the server integration suite checks exact tie ordering. Setup timeout is 20 minutes.
+
+5. Fixtures:
 
    - `SMALL_JPEG`: a valid JPEG image, at most 10 MiB.
    - `HEAVY_GIF`: a valid animated GIF with at least two frames, representative of the heavy GIF workload, at most 10 MiB.
 
-5. `k6` installed on the second host, with the standard `k6/execution` module and `http.expectedStatuses` (use a current k6 release).
+6. `k6` installed on the second host, with the standard `k6/execution` module and `http.expectedStatuses` (use a current k6 release).
 
 ## Run
 
