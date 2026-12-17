@@ -1,0 +1,108 @@
+# Connect Board staging and recovery runbook (Steps 10-12)
+
+This directory contains the K3s manifests, server image build, backup/restore scripts, and operational checklist. Staging deployment, HTTPS verification, load testing from a second machine, encrypted-at-rest confirmation, restore rehearsal, and pilot release are environment gates that require the target K3s cluster and real provider credentials.
+
+## Build and load the image
+
+```sh
+docker build -f deploy/Dockerfile -t connect-board-server:staging .
+```
+
+For a local K3s cluster, import the image directly:
+
+```sh
+docker save connect-board-server:staging | k3s ctr images import -
+```
+
+For a registry, push `connect-board-server:staging` and update `deploy/k8s/kustomization.yaml`.
+
+The image contains `connectboard-server`, `connectboard-cleanup`, `connectboard-migrate`, `connect-board-backup`, and `connect-board-restore`. The server runs as UID 10001 with media under `/var/lib/connect-board/media`.
+
+## Create secrets and deploy
+
+```sh
+kubectl create namespace connect-board
+kubectl -n connect-board create secret generic connect-board-db \
+  --from-literal=POSTGRES_USER=connectboard \
+  --from-literal=POSTGRES_PASSWORD='<strong-password>' \
+  --from-literal=POSTGRES_DB=connect_board
+kubectl -n connect-board create secret generic connect-board-server \
+  --from-literal=CB_DATABASE_URL='postgresql://connectboard:<strong-password>@postgres:5432/connect_board' \
+  --from-literal=CB_AUTH_ISSUER='<oidc-issuer>' \
+  --from-literal=CB_AUTH_AUDIENCE='<oidc-audience>' \
+  --from-literal=CB_CURSOR_SECRET='<at-least-16-random-bytes>' \
+  --from-file=CB_AUTH_PUBLIC_KEY_PEM='<provider-public-key.pem>'
+kubectl -n connect-board create secret generic connect-board-backup-key \
+  --from-file=backup-key='<backup-key-file>'
+kubectl create secret tls connect-board-tls -n connect-board \
+  --cert='<fullchain.pem>' --key='<privkey.pem>'
+```
+
+Update the placeholder host `api.connect-board.example` in `deploy/k8s/server.yaml` before applying. Keep the database password, backup key, and TLS key out of version control and logs.
+
+```sh
+kubectl apply -k deploy/k8s
+kubectl -n connect-board wait --for=condition=complete job/connect-board-migrate --timeout=120s
+kubectl -n connect-board rollout status deployment/connect-board-server
+```
+
+## Staging verification checklist
+
+- HTTPS: confirm HTTP redirects to HTTPS and the TLS certificate matches the staging hostname.
+- Media proxy: send a note-only post and a JPEG/PNG/animated GIF post, then retrieve `/v1/posts/{id}/preview` and `/v1/posts/{id}/media` with the recipient token; verify JPEG preview, original content type, animation, and that a third account receives the shared `post_not_found` body.
+- Logs: run `kubectl -n connect-board logs deployment/connect-board-server` and job logs; confirm no bearer tokens, note text, post bodies, credentials, storage keys, or public signed URLs are logged. The server only logs startup/error status without request content.
+- Load: run `tests/load/k6_notes.js` from a second client machine following `tests/load/README.md` (50 accounts, 10 MiB attachment, heavy GIF, pagination during concurrent inserts, cleanup timing).
+- Encryption at rest: confirm the K3s storage class/volume backing PostgreSQL, media, backups, and any snapshot copy encrypts data at rest; record the volume/encryption evidence in the release ticket.
+- Backups: confirm the daily backup CronJob writes encrypted `.dump.enc` files with SHA-256 sidecars and that backup access is limited to the backup secret/PVC.
+
+## Recovery rehearsal (Step 11)
+
+Run against a fresh PostgreSQL database/volume, never over the live staging database:
+
+```sh
+kubectl -n connect-board get pods
+kubectl -n connect-board exec deployment/connect-board-server -- \
+  /usr/local/bin/connect-board-backup
+kubectl -n connect-board cp connect-board-backups-<pod>:/var/backups/connect-board ./backup-export
+```
+
+Restore into a fresh PostgreSQL instance:
+
+```sh
+kubectl -n connect-board run postgres-restore --rm -it --restart=Never \
+  --image=postgres:16-alpine --env='POSTGRES_PASSWORD=<restore-password>' -- \
+  psql --version
+# Copy the encrypted dump + .sha256 sidecar and the backup key into a restore pod or local tools container, then:
+CB_DATABASE_URL='postgresql://connectboard:<restore-password>@<fresh-pg-host>:5432/connect_board' \
+BACKUP_FILE='./backup-export/connect-board-<stamp>.dump.enc' \
+BACKUP_KEY_FILE='./backup-key' \
+deploy/scripts/restore.sh
+```
+
+After restore, point a separately built API at the restored database and media copy, then verify:
+
+- Account/friendship/invitation/post counts match expectations.
+- Every `posts.media_id` references a `media` row and every active media row has `storage_key` and `preview_storage_key` files present in the restored media volume; purged media has no live files.
+- Each restored media file matches its metadata and a sample post detail/preview/media flow works with the restored auth provider key.
+- Retracted/deleted post records remain inaccessible; pending purge jobs complete under the cleanup CronJob.
+
+Record the backup timestamp, restored database version, API image tag, file/metadata agreement result, and any mismatches.
+
+## Secret rotation
+
+- OIDC provider public key: update `CB_AUTH_PUBLIC_KEY_PEM` in `connect-board-server`, then `kubectl -n connect-board rollout restart deployment/connect-board-server`; verify old provider tokens fail and new tokens bootstrap correctly without recreating deleted accounts.
+- Cursor secret: rotate `CB_CURSOR_SECRET`; existing cursors become invalid and clients restart pagination from the first page.
+- Backup key: create a new key version, update `connect-board-backup-key`, run a new encrypted backup, and verify restore with the new key before retiring the old key.
+- Database password: rotate `connect-board-db` and `CB_DATABASE_URL` together, restart PostgreSQL and API pods, and verify health/media storage.
+- Never log secret values during rotation; use `kubectl create secret ... --dry-run=client -o yaml | kubectl apply -f -` or equivalent.
+
+## Rollback procedure
+
+1. Keep the previous image tag; if a release fails, run `kubectl -n connect-board rollout undo deployment/connect-board-server` (or patch the image tag back).
+2. Scale API to zero before restoring the database if schema/data rollback is required; restore the last verified encrypted backup into a fresh PostgreSQL volume using `deploy/scripts/restore.sh`.
+3. Restore the matching media volume snapshot/backup and verify database/media agreement before scaling API back up.
+4. Record the incident, backup timestamp, restored image tag, and verification results.
+
+## Load test handoff
+
+`tests/load/README.md` documents the k6 scenarios and required fixture/token inputs. It must be executed from a second client machine against staging before the pilot release; this repository environment has no K3s cluster or physical Android device, so those gates remain open until run by the release owner.

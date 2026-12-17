@@ -1,0 +1,27 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: connect-board-migrate
+  namespace: connect-board
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app: connect-board-migrate
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: migrate
+          image: connect-board-server:staging
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/connectboard-migrate
+            - /usr/local/share/connect-board/001_initial.sql
+          envFrom:
+            - secretRef:
+                name: connect-board-server

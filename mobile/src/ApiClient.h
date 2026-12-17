@@ -1,0 +1,135 @@
+#pragma once
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QMap>
+#include <QNetworkAccessManager>
+#include <QObject>
+#include <QSet>
+#include <QString>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include <functional>
+
+class QNetworkReply;
+class QNetworkRequest;
+
+class ApiClient : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString baseUrl READ baseUrl NOTIFY accountChanged)
+    Q_PROPERTY(bool signedIn READ signedIn NOTIFY accountChanged)
+    Q_PROPERTY(QString accountId READ accountId NOTIFY accountChanged)
+    Q_PROPERTY(QString displayName READ displayName NOTIFY accountChanged)
+    Q_PROPERTY(QString email READ email NOTIFY accountChanged)
+    Q_PROPERTY(QVariantList friends READ friends NOTIFY friendsChanged)
+    Q_PROPERTY(QVariantList invitations READ invitations NOTIFY invitationsChanged)
+    Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
+    Q_PROPERTY(QString sendStatus READ sendStatus NOTIFY sendStatusChanged)
+
+public:
+    explicit ApiClient(QObject* parent = nullptr);
+
+    QString baseUrl() const { return baseUrl_; }
+    bool signedIn() const { return !token_.isEmpty() && !accountId_.isEmpty(); }
+    QString accountId() const { return accountId_; }
+    QString displayName() const { return displayName_; }
+    QString email() const { return email_; }
+    QVariantList friends() const { return friends_; }
+    QVariantList invitations() const { return invitations_; }
+    QString lastError() const { return lastError_; }
+    QString sendStatus() const { return sendStatus_; }
+
+    Q_INVOKABLE void signIn(const QString& baseUrl, const QString& token);
+    Q_INVOKABLE void signOut();
+    Q_INVOKABLE void refreshAccount();
+    Q_INVOKABLE void loadFriends();
+    Q_INVOKABLE void loadInvitations();
+    Q_INVOKABLE void createInvitation();
+    Q_INVOKABLE void cancelInvitation(const QString& invitationId);
+    Q_INVOKABLE void previewInvitation(const QString& code);
+    Q_INVOKABLE void acceptInvitation(const QString& code);
+    Q_INVOKABLE void removeFriend(const QString& accountId);
+    Q_INVOKABLE void blockAccount(const QString& accountId);
+    Q_INVOKABLE void unblockAccount(const QString& accountId);
+    Q_INVOKABLE void loadReceived(const QString& cursor = QString());
+    Q_INVOKABLE void loadSent(const QString& cursor = QString());
+    Q_INVOKABLE void fetchPost(const QString& postId);
+    Q_INVOKABLE void fetchPreview(const QString& postId);
+    Q_INVOKABLE void fetchMedia(const QString& postId);
+    Q_INVOKABLE void sendPost(const QString& recipientId, const QString& note, const QString& attachmentPath);
+    Q_INVOKABLE void retrySend();
+    Q_INVOKABLE void hidePost(const QString& postId);
+    Q_INVOKABLE void retractPost(const QString& postId);
+    Q_INVOKABLE void clearError();
+
+signals:
+    void accountChanged();
+    void friendsChanged();
+    void invitationsChanged();
+    void invitationCreated(const QString& code);
+    void invitationPreviewed(bool ok, const QString& inviterName, const QString& expiresAt, const QString& code);
+    void invitationAccepted(const QString& friendName);
+    void receivedPage(const QVariantList& items, const QString& nextCursor);
+    void sentPage(const QVariantList& items, const QString& nextCursor);
+    void postDetailReady(const QString& postId, const QVariantMap& post);
+    void previewReady(const QString& postId, const QString& dataUrl);
+    void mediaReady(const QString& postId, const QString& contentType, const QString& dataUrl);
+    void sendSucceeded(const QString& postId, bool replayed);
+    void sendStatusChanged();
+    void postHidden(const QString& postId);
+    void postRetracted(const QString& postId);
+    void lastErrorChanged();
+    void errorOccurred(const QString& operation, const QString& code, const QString& message);
+
+private:
+    struct ApiReply {
+        int status = 0;
+        QByteArray raw;
+        QJsonObject json;
+        QByteArray contentType;
+        QString networkError;
+    };
+    using ReplyHandler = std::function<void(const ApiReply&)>;
+
+    QNetworkReply* startRequest(
+        const QByteArray& method,
+        const QString& path,
+        const QByteArray& body,
+        const QByteArray& contentType,
+        const QByteArray& idempotencyKey,
+        const ReplyHandler& handler);
+    void requestJson(
+        const QByteArray& method,
+        const QString& path,
+        const QJsonObject& body,
+        const QString& operation,
+        const ReplyHandler& handler);
+    void reportError(const QString& operation, const ApiReply& reply);
+    void setError(const QString& message);
+    void setSendStatus(const QString& status);
+    void abortReplies();
+    static QVariantMap mediaMap(const QJsonValue& mediaValue);
+    static QString formatTime(const QString& iso);
+    static QString attachmentContentType(const QString& path);
+
+    QNetworkAccessManager network_;
+    QSet<QNetworkReply*> replies_;
+    quint64 generation_ = 0;
+    QString baseUrl_;
+    QByteArray token_;
+    QString accountId_;
+    QString displayName_;
+    QString email_;
+    QVariantList friends_;
+    QVariantList invitations_;
+    QMap<QString, QString> previewCache_;
+    QMap<QString, QString> mediaCache_;
+    QString lastError_;
+    QString sendStatus_ = QStringLiteral("idle");
+    QString pendingKey_;
+    QString pendingRecipient_;
+    QString pendingNote_;
+    QString pendingAttachmentPath_;
+    QByteArray pendingFingerprint_;
+};

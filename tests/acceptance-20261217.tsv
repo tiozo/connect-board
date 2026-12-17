@@ -1,0 +1,111 @@
+ID	build	environment	expected	observed	status	evidence	owner/retest
+RUN.start	A	Windows 10.0.26300	identify dirty tree	2026-12-17T04:52:38Z feat/mobile-validation e0505f1b294cfd2d12f800beb4e210ba105b0b3c	PASS	git ls-files -co --exclude-standard -z | sort -z | xargs -0 sha256sum | sha256sum = fde17c41e3b667c616d5c5bbd171b7da8752319d0cfe66ff953885fe5ba97815	QA/re-hash on change
+RUN.baseline	A	Docker Desktop 4.96.3 Linux amd64	local commands exit 0	lint 1 warning; DB 13 ok; server 1 target 8.80s; mobile 2 targets 2.58s	PASS	plan commands via Git Bash and PowerShell; server 6551f0339975; no baseline inner count claimed	QA/use final below
+T06.location.jpeg.first	dee9f5a137ff	HTTP	strip location	marker retained on original; preview not reached	FAIL	locationMetadata(jpeg), line 1888; CTest failed, Qt 26 incl hooks passed, 2 failed	server/full suite
+T06.location.png.first	dee9f5a137ff	HTTP	strip location	marker retained on original; preview not reached	FAIL	locationMetadata(png), line 1888; same run	server/full suite
+RUN.final	B	Docker 29.9.2	identify post-fix inputs	2026-12-17T05:01:21Z same branch/revision; untracked included	PASS	as A with pathspec -- CMakeLists.txt server mobile tests/integration tests/mobile contracts deploy = bd76daf7fde4ff852eb7375c1b66f94755b8f35d5bea33ede9c29e40ddf2e115	QA/re-hash on change
+RUN.server	B	HTTP	server exit 0, no skips	6e1923416821; 1 CTest, 26 test rows + 2 hooks, 0 failed/skipped, 48.85s	PASS	localhost Qt HttpServer 6.8.2 synthetic identities, Debian 13 GCC 14.2 CMake 3.31.6 libpq 17.12 OpenSSL 3.5.10; tests/integration/server/run.sh	QA/on change
+RUN.mobile	B	desktop	build/run exit 0	6440d4e50088; 2 CTests, 2 cases excluding hooks; 2.36s	PASS	Debian 13 Qt 6.8.2 offscreen/software; verbose count from same image	QA/on change
+RUN.db	B	PG16	DB exit 0	PostgreSQL 16.15 f46107955874; 13 ok lines, All database checks passed	PASS	tests/integration/db/run.sh; no matching containers/networks after exit	QA/on change
+T01.playback	B	desktop	advance, pause/resume, release, reopen	3 frames; source cleared; back to grid	PASS	ShellTest::playback	mobile/repeat Android
+T01.install	B	Android	build, install, cold start	no adb/sdkmanager/ndk-build/qt-cmake on PATH, default SDK missing; device unavailable for verification	BLOCKED	Windows PATH, SDK and Qt environment checks	mobile/provision kit and device
+T01.lifecycle	B	Android	focus, background/restore, back, video	no device run	BLOCKED	T01.install	mobile/device
+T01.license	B	distribution	packaged modules, notices, source and relinking approved	LGPLv3 choice only	BLOCKED	no owner sign-off supplied	owner/legal review
+T02.lint	B	Node 22.23.4	valid OpenAPI	0 errors; 1 known info-license; exit 0	PASS	Redocly 2.94.0 recommended contracts/api.yaml:2	API owner/license
+T02.getCurrentAccount	B	HTTP	200 account or 401	verified repeat maps once; expired/unverified rejected	PASS	tokenVerification	server/on change
+T02.deleteAccount	B	HTTP	204 then 401	revocation persisted	PASS	deletionAndCleanup	server/on change
+T02.createInvitation	B	HTTP	201 with expiry	active invitation issued	PASS	invitationExpiryAndCancellation	server/rate gate separate
+T02.listInvitations	B	HTTP	active only	expired omitted	PASS	invitationExpiryAndCancellation	server/on change
+T02.previewInvitation	B	HTTP	non-consuming preview	still listed; expired rejected	PASS	invitationExpiryAndCancellation	server/on change
+T02.acceptInvitation	B	HTTP	201 single use	reuse denied	PASS	invitationAcceptanceAndSelfInvite	server/on change
+T02.cancelInvitation	B	HTTP	owner only	204 owner, 404 nonowner	PASS	invitationExpiryAndCancellation	server/on change
+T02.listFriends	B	HTTP	both directions	pair visible	PASS	invitationAcceptanceAndSelfInvite	server/on change
+T02.removeFriend	B	HTTP	204 preserve history	visible, new sends denied	PASS	privacyMatrix(unfriend-ab/ba)	server/on change
+T02.listBlocks	B	HTTP	directional list	caller scoped	PASS	friendshipAndBlocks	server/on change
+T02.blockAccount	B	HTTP	204 remove friendship	directional suppression	PASS	friendshipAndBlocks	server/on change
+T02.unblockAccount	B	HTTP	204 no auto friendship	sends denied until fresh acceptance	PASS	privacyMatrix(block-ab/ba)	server/on change
+T02.sendPost	B	HTTP	201/200 Location and replay header	matched; 409 changed; 403 lost friendship; 422 malformed	PASS	noteDeliveryAndRetry, mediaProcessingAndStorage	server/on change
+T02.sendPost.storage	B	HTTP	documented response	500 internal_error outside statuses and ErrorCode	FAIL	mediaProcessingAndStorage; contracts/api.yaml:482-598,1231-1252	API owner/align contract and server first
+T02.listReceivedPosts	B	HTTP	cursor order	24 default, 50 maximum	PASS	wallQueriesAndPagination	server/on change
+T02.listSentPosts	B	HTTP	cursor order	24 default, 50 maximum	PASS	wallQueriesAndPagination	server/on change
+T02.limits	B	HTTP/source	invalid limit described	400 validation_failed; description addresses invalid cursor only	NOT RUN	api.cpp:166-173; api.yaml:1216; status tested, code not asserted	API owner/clarify both lists
+T02.getPost	B	HTTP	participant detail	missing matches third-party 404	PASS	noteDeliveryAndRetry	server/on change
+T02.getPostPreview	B	HTTP	private still JPEG	200 no-store nosniff; denied 404	PASS	mediaProcessingAndStorage	server/on change
+T02.getPostMedia	B	HTTP	private original	200 no-store nosniff JPEG; denied 404	PASS	mediaProcessingAndStorage	server/on change
+T02.hidePost	B	HTTP	204 recipient only	repeat 204, wrong role 404	PASS	deletionAndCleanup	server/on change
+T02.retractPost	B	HTTP	204 sender only	repeat 204, wrong role 404	PASS	deletionAndCleanup	server/on change
+T02.fullSchemas	B	HTTP	all request/response fields and headers	above cases scoped to exercised assertions, not exhaustive schema validation	NOT RUN	20 routes reviewed; 429/Retry-After not exercised; replay after visibility changes needs policy review (posts.cpp:344-356)	API owner/conformance sweep
+T02.client	B	Android	no false delivery for six examples	live client unavailable	BLOCKED	T08.provider	mobile/retest all examples
+T03.install	B	PG16	atomic install	migration applied	PASS	run.sh:62-70	DB/on migration
+T03.rollback	B	PG16	injected error only	matched forced failure; zero public relations and custom types	PASS	run.sh:72-88	DB/on migration
+T03.identity	B	PG16	unique even deleted	23505	PASS	schema_checks.sql:32-59	DB/on migration
+T03.references	B	PG16	FK enforcement	9 expected 23503 checks	PASS	schema_checks.sql:157-459	DB/on migration
+T03.links	B	PG16	canonical, no self links	duplicate, reversed and self rejected	PASS	schema_checks.sql:219-309	DB/on migration
+T03.content	B	PG16	content limits	Unicode and invalid content assertions passed	PASS	schema_checks.sql:350-392	DB/on migration
+T03.retry	B	PG16	sender scope	same sender duplicate 23505	PASS	schema_checks.sql:362	DB/on migration
+T03.media	B	PG16	pending job integrity	duplicate denied, survives post deletion	PASS	schema_checks.sql:137,469	DB/on migration
+T03.order	B	PG16	stable ties	order and indexes matched	PASS	schema_checks.sql:350,487-492	DB/on migration
+T03.single	B	PG16	one pair and invitation_unavailable	observed blocked waiter, matching winner, precise loser	PASS	run.sh:114-159; 15s statement timeout	DB/on locking change
+T03.reciprocal	B	PG16	one pair and already_friends	blocked loser untouched	PASS	run.sh:161-167	DB/on locking change
+T03.before	B	PG16	accept before expiry	blocked then consumed before deadline	PASS	run.sh:169-172	DB/on locking change
+T03.after	B	PG16	deny after expiry	invitation_unavailable, no writes	PASS	run.sh:147-152	DB/on locking change
+T03.handler	B	production function	deny after lock wait	410 invitation_unavailable, no writes	PASS	invitationExpiryAndCancellation direct acceptInvitation; pg_locks, bounded waits	server/on locking change
+T04.identity	B	HTTP	one verified account only	401 expired and unverified	PASS	tokenVerification, identityBootstrapAndRevocation	server/on change
+T04.invites	B	HTTP	preview/cancel/accept permissions	T02 invitation assertions passed	PASS	invitationExpiryAndCancellation, invitationAcceptanceAndSelfInvite	server/on change
+T04.denials	B	HTTP	reject expired/canceled/reused/self/duplicate/blocked	410/410/410/422/409/403	PASS	invitation and friendshipAndBlocks tests	server/on change
+T04.remove	B	HTTP/PG16	both serialization orders	send lock delays removal; later authorization fails; committed history retained	PASS	removalDuringSend, privacyMatrix(unfriend-ab/ba)	server/on change
+T04.blocks	B	HTTP	both directions denied	passed both directions and restoration	PASS	T07.block	server/on change
+T05.bounds	B	HTTP	1 and 2000 code points accepted	201; full 2000, preview 160	PASS	noteDeliveryAndRetry	server/on change
+T05.invalid	B	HTTP	blank, absent, 2001 denied	400 each	PASS	noteDeliveryAndRetry	server/on change
+T05.lost	B	HTTP	discard success then retry	one committed row; 200 true same ID; not network fault injection	PASS	noteDeliveryAndRetry	mobile/network in T08
+T05.conflicts	B	HTTP	changed recipient/note/bytes	409 each, other sender 201	PASS	noteDeliveryAndRetry, mediaProcessingAndStorage	server/on change
+T05.received	B	HTTP	51 tied rows with insertion	all IDs match SQL order; fresh head; null end	PASS	wallQueriesAndPagination	server/on change
+T05.sent	B	HTTP	51 tied rows with insertion	50+1 match SQL order; fresh head; null end	PASS	wallQueriesAndPagination	server/on change
+T05.cursors	B	HTTP	wrong account/list rejected	400 invalid_cursor each	PASS	wallQueriesAndPagination	server/on change
+T06.jpeg	B	HTTP	caption and bare accepted	201; identical replay 200	PASS	mediaProcessingAndStorage	server/on change
+T06.png	B	HTTP	caption and bare accepted	201; PNG original	PASS	mediaProcessingAndStorage	server/on change
+T06.gif	B	HTTP	caption and bare accepted	201; two frames, still preview, comment removed	PASS	mediaProcessingAndStorage	server/on change
+T06.location.jpeg	B	HTTP	strip synthetic Location	absent original and preview	PASS	locationMetadata(jpeg); post-fix	server/new uploads only
+T06.location.png	B	HTTP	strip synthetic Location	absent original and preview	PASS	locationMetadata(png); post-fix	server/new uploads only
+T06.paths	B	HTTP	private paths	JPEG paths match proxy routes; not exhaustive across schemas	PASS	mediaProcessingAndStorage	server/on change
+T06.size	B	HTTP	10 MiB then +1	201 then 413; no partial rows/files	PASS	valid JPEG comment padding, mediaProcessingAndStorage	server/on change
+T06.type	B	HTTP	unsupported type	415 no partial publish	PASS	mediaProcessingAndStorage	server/on change
+T06.decode	B	HTTP	malformed, single frame, oversized dimensions	422 each no partial publish	PASS	mediaProcessingAndStorage	server/on change
+T06.storage	B	HTTP	storage failure atomic	500 no post or media row; contract failure T02	PASS	mediaProcessingAndStorage blocked root; aged orphan separate T07	server/on change
+T07.delivered	B	HTTP	both participants only	both lists, detail, preview and original; no media on notes; outsiders denied; sends allowed	PASS	privacyMatrix(delivered-ab/ba); all matrix rows use note, captioned PNG and GIF, mutual friend and stranger	server/on change
+T07.hide	B	HTTP	recipient only loses access	sender retains media, hidden persists through unblock	PASS	privacyMatrix(hide-ab/ba); role and repeat T02	server/on change
+T07.unfriend	B	HTTP	history visible	both retain access; sends denied	PASS	privacyMatrix(unfriend-ab/ba)	server/on change
+T07.block	B	HTTP	either block suppresses both	one, two active and one remaining deny reads and sends	PASS	privacyMatrix(block-ab/ba); sequential creation of overlapping blocks	server/on change
+T07.unblock	B	HTTP	last removal restores eligible history	no sends before re-friending	PASS	privacyMatrix(block-ab/ba)	server/on change
+T07.retract	B	HTTP	neither sees post	absent through unblock; friendship governs sends	PASS	privacyMatrix(retract-ab/ba)	server/on change
+T07.deleteSender	B	HTTP	absent; deleted cannot sign in	401 deleted, survivor denied	PASS	privacyMatrix(delete-sender-ab/ba)	server/on change
+T07.deleteRecipient	B	HTTP	absent; deleted cannot sign in	401 deleted, survivor denied	PASS	privacyMatrix(delete-recipient-ab/ba)	server/on change
+T07.race	B	HTTP	delete during publication	concurrent requests; deleted 401, recipient empty, cleanup checked; exact overlap not instrumented	PASS	deletionAndCleanup	server/on change
+T07.retry	B	PG16/temp storage	interrupted purge recoverable	preview removal forced failure, pending job retried, files gone	PASS	deletionAndCleanup; simulated 25h age, same process	server/on change
+T07.deadline	B	PG16/temp storage	purge by deadline once	completed by due_at, repeat zero jobs, old orphan removed and fresh retained	PASS	deletionAndCleanup	ops/verify real scheduler
+T07.scheduler	B	staging	24h cleanup and valid media retention	no staging approval	BLOCKED	T10.topology	ops/staging
+T07.relaunch	B	Android	matrix after refresh and relaunch	no devices	BLOCKED	T08.provider	mobile/device pair
+T08.provider	B	Android	provider login and sign-out	manual access token flow, no provider evidence	BLOCKED	mobile/src/ApiClient.cpp:31-75	mobile/integrate provider
+T08.delivery	B	Android	invite, accept, send both ways, compare IDs	no two clients/accounts	BLOCKED	T01.install, T08.provider	mobile/device pair
+T08.failures	B	Android	permission, cancel and loss before/after send	no live clients	BLOCKED	T08.delivery	mobile/device pair
+T08.isolation	B	Android	protected credentials, switch during load, no stale data	no provider/device	BLOCKED	T08.provider	mobile/device pair
+T09.model	B	desktop fake API	pagination/retraction/sign-out	25 unique IDs, stale selection removed, sign-out empty	PASS	BoardFlowTest::paginationRetractionAndSignOut	mobile/live repeat
+T09.viewer	B	Android	mixed wall, swipe 24/25, zoom, pause, scroll restore	no live client	BLOCKED	T01.install	mobile/device
+T09.refresh	B	Android	empty/loading/error/retry, remote retraction	no live clients	BLOCKED	T08.delivery	mobile/device pair
+T09.accessibility	B	Android	reader, text, motion, rotation, offline retry	no device	BLOCKED	T01.install	mobile/device
+T10.topology	B	K3s	approved budget, volumes, encryption and backup owner	in-cluster PostgreSQL and volume media not approved	BLOCKED	deploy/k8s/postgres.yaml and server.yaml	owner/approve topology
+T10.deploy	B	K3s	migration, TLS, private media, restart and sanitized logs	no authorized staging	BLOCKED	T10.topology	ops/isolated K3s
+T10.limits	B	K3s	invite/upload rate limiting	no 429 implementation found in server; external limits unverified	BLOCKED	contracts/api.yaml:139,1013; T10.topology	ops/verify Retry-After
+T10.alerts	B	K3s	API, backup and cleanup alerts and recovery	no authorized staging	BLOCKED	T10.topology	ops/controlled alerts
+RUN.tree	B+load	Windows	all tracked and untracked excluding this report	c0f943d0b3c25f4672e1708bfec74d21a61603f7af7cf05a7ea5e140a7accef4	PASS	as A with pathspec -- . ':!tests/acceptance-20261217.tsv'	QA/re-hash on change
+T10.syntax	B+load	Node 22.23.4	parse harness	exit 0; no k6 runtime validation	PASS	node --check tests/load/k6_notes.js	performance/k6 preflight required
+T10.load	B	second host	50 accounts, 1000 posts, 30m; page/note p95 <400/700ms, failures <1%, correctness failures 0	no approved origin, accounts, fixtures or second host	BLOCKED	no load run	performance/approved staging
+T10.node	B	K3s	memory <80%, zero restarts	no telemetry	BLOCKED	T10.load	ops/time series
+T10.preview	B	Android	visible by 2s at 10Mbps/80ms	no reference device	BLOCKED	T01.install	mobile/shaped network
+T11.backups	B	staging	daily encrypted, 30 days, off-node matched media	DB-only script; matched copy not supplied	BLOCKED	deploy/scripts/backup.sh	ops/backup evidence
+T11.reconcile	B	isolated restore	apply later deletions before reads	no reconciliation source	BLOCKED	no restore attempted	ops/supply source
+T11.restore	B	isolated restore	counts, hashes, previews, jobs, privacy, RPO <=24h RTO <=4h	no matched backup or reconciliation	BLOCKED	T11.backups, T11.reconcile	ops/rehearsal
+T12.rollback	B	staging	compatible image rehearsal and retest	no named rollback owner or authorized staging	BLOCKED	T10.topology	owner/name operator
+T12.decision	B	pilot	T01-T11 evidence and approval	NO-GO: T02 storage schema mismatch and incomplete gates	BLOCKED	no approval; keep access closed	owner/reassess after retest
+T12.enrollment	B	pilot	separate authorization	no invitations or deployment	NOT RUN	outside current authorization	owner/after approval
+T12.availability	B	pilot	>=99.5% over full month	pending, not initial entry criterion	NOT RUN	no observation window	ops/after pilot

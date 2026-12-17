@@ -1,0 +1,1629 @@
+openapi: 3.0.3
+info:
+  title: Connect Board API
+  version: 0.1.0
+  description: |
+    Versioned HTTP contract for private, one-recipient posts (notes, JPEG and PNG images,
+    and animated GIFs). A post is visible only to its sender and its recipient.
+
+    ## Authentication and caller identity
+    - Sign-in is delegated to the configured managed OpenID Connect provider. Clients send
+      the provider's short-lived access token as `Authorization: Bearer <JWT>`.
+    - The service verifies signature, issuer, audience, expiry, and a verified email claim
+      (`email_verified` is true). Unverified identities are rejected with `401`.
+    - The provider identity `(issuer, subject)` maps to exactly one account. The first
+      authenticated request creates the mapping through `GET /v1/me`.
+    - The caller is always derived from the verified token. Request bodies and query
+      parameters never supply a sender or actor identifier.
+    - Sign-out ends the provider session, clears local private data and cached media, and
+      discards tokens. The API stores no browser or refresh session to revoke. Account
+      deletion (`DELETE /v1/me`) immediately revokes API access for that account.
+
+    ## Access and lifecycle
+    - Received lists and received post resources are available only to the post's
+      recipient. Sent lists and sender actions are available only to its sender. A third
+      account receives the same generic not-found response as for a nonexistent post.
+    - Every detail, preview thumbnail, and full-media response is authorized per request.
+      Responses never contain object-storage bucket names, keys, signed URLs, or redirects
+      to storage.
+    - Hiding removes a post only from its recipient's view. The sender retains access and
+      sees it in Sent. Hidden posts are not deleted and their media is not purged.
+    - Retraction removes a post from both views immediately. Account deletion removes all
+      posts associated with that account from both views immediately.
+    - Blocking ends any friendship, prevents new invitations and sends in both directions,
+      and suppresses prior posts between the pair for both accounts while the block exists.
+      Unblocking does not restore the friendship; previously hidden posts remain hidden.
+    - Live media for retracted or deleted posts and abandoned uploads is purged within
+      24 hours. Publication is atomic: clients never see a post until its post record and
+      media reference are both durable.
+    - A failed send never creates a visible post and is never reported as delivered.
+
+    ## Lists, cursors, and identifiers
+    - IDs are UUID strings. Timestamps are RFC 3339 UTC date-time strings.
+    - Received and sent lists are newest-first with the unique ordering
+      `(createdAt DESC, id DESC)`. A page returns previews only (default 24, maximum 50).
+      Cursors are opaque, tamper-evident values that encode the ordering position and list
+      scope; clients must return them verbatim and must not parse them. A cursor from a
+      different list or an invalid cursor is rejected, and concurrent new posts do not
+      duplicate or skip older items.
+    - Send retries use `Idempotency-Key`, interpreted only within the caller's account.
+      Repeating the same key with the same recipient, note, and attachment bytes returns the
+      original post representation without creating a duplicate. Reusing it with changed
+      content returns `409 idempotency_conflict`.
+
+    ## Media and errors
+    - A send contains a nonblank note of at most 2,000 Unicode code points, one attachment,
+      or an attachment with an optional nonblank note. Attachments are JPEG, PNG, or
+      animated GIF (at least two frames) up to 10 MiB (10,485,760 bytes). GIF animation is
+      preserved in the full-media response.
+    - Media is decoded under service limits, location metadata is removed, and a still JPEG
+      preview is generated. Unsupported, malformed, multi-frame non-GIF, or over-limit
+      decodes are rejected before publication. The sender's exact bytes are compared for
+      idempotency.
+    - Error bodies use one `Error` schema. Access-controlled post operations return the
+      shared `PostNotFound` response for both nonexistent and inaccessible posts, without
+      revealing whether the resource exists or why access is denied.
+servers:
+  - url: https://api.connect-board.example
+    description: Placeholder HTTPS origin; replace with the deployed API origin.
+security:
+  - bearerAuth: []
+tags:
+  - name: Account
+    description: Current account identity mapping and account deletion.
+  - name: Invitations
+    description: Single-use invitations to establish a mutual friendship.
+  - name: Friendships
+    description: Current friends and friendship removal.
+  - name: Blocks
+    description: Blocking and unblocking accounts.
+  - name: Posts
+    description: Sending, listing, reading, previewing, hiding, and retracting private posts and media.
+paths:
+  /v1/me:
+    get:
+      tags:
+        - Account
+      summary: Get or bootstrap the current account
+      description: |
+        Returns the account mapped to the verified provider identity. Creates the account
+        mapping on the first authenticated use. Email and display name come from the
+        verified provider identity; no request fields identify the caller.
+      operationId: getCurrentAccount
+      responses:
+        '200':
+          description: The authenticated account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+              examples:
+                current:
+                  summary: Verified account
+                  value:
+                    id: '11111111-1111-4111-8111-111111111111'
+                    email: alice@example.com
+                    displayName: Alice
+                    createdAt: '2026-12-17T03:10:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      tags:
+        - Account
+      summary: Delete the authenticated account
+      description: |
+        Permanently deletes the authenticated account, immediately revoking API access and
+        removing all posts sent or received by the account from both participants' views.
+        Invitations are canceled and friendships end. Live media is scheduled for purge
+        within 24 hours, and deletion records are retained so restored or delayed data
+        cannot reopen access. The client should also end the provider session and clear
+        local private data.
+      operationId: deleteAccount
+      responses:
+        '204':
+          description: Account deleted and API access revoked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/invitations:
+    post:
+      tags:
+        - Invitations
+      summary: Create a single-use invitation
+      description: |
+        Creates an active invitation whose code expires exactly 24 hours after creation.
+        The authenticated account is the inviter. Share the returned code out of band;
+        it can be redeemed once. Invitation creation is rate-limited.
+      operationId: createInvitation
+      responses:
+        '201':
+          description: Invitation created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invitation'
+              examples:
+                created:
+                  summary: Active invitation expiring in 24 hours
+                  value:
+                    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+                    code: CB-7Q4M2XK9D3R8TW5N
+                    inviter:
+                      id: '11111111-1111-4111-8111-111111111111'
+                      displayName: Alice
+                    status: active
+                    createdAt: '2026-12-17T03:20:00Z'
+                    expiresAt: '2026-12-18T03:20:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    get:
+      tags:
+        - Invitations
+      summary: List the caller's active invitations
+      description: |
+        Returns active, unexpired invitations created by the authenticated account,
+        newest first, including their codes so the inviter can reshare them. Accepted,
+        canceled, and expired invitations are omitted. Only the inviter can see an
+        invitation; codes are never exposed to any other account through this route.
+      operationId: listInvitations
+      responses:
+        '200':
+          description: Active invitations created by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationList'
+              examples:
+                active:
+                  summary: One active invitation
+                  value:
+                    items:
+                      - id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+                        code: CB-7Q4M2XK9D3R8TW5N
+                        inviter:
+                          id: '11111111-1111-4111-8111-111111111111'
+                          displayName: Alice
+                        status: active
+                        createdAt: '2026-12-17T03:20:00Z'
+                        expiresAt: '2026-12-18T03:20:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/invitations/preview:
+    post:
+      tags:
+        - Invitations
+      summary: Preview an invitation before accepting
+      description: |
+        Non-consuming lookup of an invitation code. Returns the inviter's display identity
+        and expiry so the signed-in recipient can decide whether to accept. The caller
+        supplies only the code; the accepting account is derived from the token. The code
+        is not consumed. A blocked pair cannot preview or accept.
+      operationId: previewInvitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteCodeRequest'
+            examples:
+              code:
+                summary: Code shared out of band
+                value:
+                  code: CB-7Q4M2XK9D3R8TW5N
+      responses:
+        '200':
+          description: Inviter identity and expiry for an available invitation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationPreview'
+              examples:
+                available:
+                  summary: Invitation from Alice
+                  value:
+                    inviter:
+                      id: '11111111-1111-4111-8111-111111111111'
+                      displayName: Alice
+                    expiresAt: '2026-12-18T03:20:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Blocked'
+        '410':
+          $ref: '#/components/responses/InvitationUnavailable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/invitations/accept:
+    post:
+      tags:
+        - Invitations
+      summary: Accept an invitation and create a friendship
+      description: |
+        Atomically validates and consumes a single-use code and creates one friendship
+        between the authenticated acceptor and the inviter. Only one concurrent acceptance
+        can succeed; later attempts receive `410 invitation_unavailable`. Acceptance grants
+        both parties sending rights. Self-invites, blocked pairs, and existing friendships
+        are rejected. The caller is the acceptor from the token, never a body field.
+      operationId: acceptInvitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteCodeRequest'
+            examples:
+              code:
+                summary: Code shared out of band
+                value:
+                  code: CB-7Q4M2XK9D3R8TW5N
+      responses:
+        '201':
+          description: Friendship created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Friendship'
+              examples:
+                accepted:
+                  summary: Bob accepted Alice's invitation
+                  value:
+                    id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+                    friend:
+                      id: '11111111-1111-4111-8111-111111111111'
+                      displayName: Alice
+                    friendsSince: '2026-12-17T03:25:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Blocked'
+        '409':
+          $ref: '#/components/responses/AlreadyFriends'
+        '410':
+          $ref: '#/components/responses/InvitationUnavailable'
+        '422':
+          $ref: '#/components/responses/SelfInvite'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/invitations/{invitationId}:
+    delete:
+      tags:
+        - Invitations
+      summary: Cancel an invitation
+      description: |
+        Cancels an active invitation so it can no longer be previewed or accepted. Only
+        the inviter may cancel. Canceling an active, already canceled, or expired invitation
+        returns `204`; an accepted invitation cannot be canceled and returns
+        `409 invitation_not_cancelable`. A nonexistent invitation or one belonging to
+        another account returns the same not-found response.
+      operationId: cancelInvitation
+      parameters:
+        - $ref: '#/components/parameters/InvitationId'
+      responses:
+        '204':
+          description: Invitation canceled or no longer active.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/InvitationNotFound'
+        '409':
+          $ref: '#/components/responses/InvitationNotCancelable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/friends:
+    get:
+      tags:
+        - Friendships
+      summary: List current friends
+      description: |
+        Returns accepted friendships of the authenticated account. Each item names the
+        other account. Removed friendships and blocked pairs are absent. Friends are shown
+        by display name only; no public profile endpoint is exposed.
+      operationId: listFriends
+      responses:
+        '200':
+          description: Current friendships.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FriendshipList'
+              examples:
+                friends:
+                  summary: Alice has Bob as a friend
+                  value:
+                    items:
+                      - id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+                        friend:
+                          id: '22222222-2222-4222-8222-222222222222'
+                          displayName: Bob
+                        friendsSince: '2026-12-17T03:25:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/friendships/{accountId}:
+    delete:
+      tags:
+        - Friendships
+      summary: Remove a friend
+      description: |
+        Removes any current friendship between the authenticated account and `accountId`
+        in both directions. Stops future sends and invitations, but keeps existing post
+        history (subject to hiding, retraction, blocking, and deletion). Returns `204`
+        whether or not a friendship existed, so callers cannot probe for accounts.
+        Unfriending never creates a block and never deletes media.
+      operationId: removeFriend
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '204':
+          description: No friendship remains between the accounts.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/blocks:
+    get:
+      tags:
+        - Blocks
+      summary: List accounts blocked by the caller
+      description: |
+        Returns accounts currently blocked by the authenticated account, newest block
+        first. It does not reveal whether another account has blocked the caller.
+      operationId: listBlocks
+      responses:
+        '200':
+          description: Blocks initiated by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlockList'
+              examples:
+                blocked:
+                  summary: Alice has blocked Carol
+                  value:
+                    items:
+                      - account:
+                          id: '33333333-3333-4333-8333-333333333333'
+                          displayName: Carol
+                        blockedAt: '2026-12-17T04:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      tags:
+        - Blocks
+      summary: Block an account
+      description: |
+        Blocks `accountId` for the authenticated caller. Blocking ends any friendship in
+        both directions, prevents invitations in both directions, and suppresses all posts
+        between the pair for both accounts, including detail, preview, and full media.
+        Repeated blocking is idempotent. Blocking does not purge posts or media; hiding by
+        the recipient remains in effect if the pair later unblocks.
+      operationId: blockAccount
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BlockRequest'
+            examples:
+              blockCarol:
+                summary: Alice blocks Carol
+                value:
+                  accountId: '33333333-3333-4333-8333-333333333333'
+      responses:
+        '204':
+          description: The account is blocked by the caller.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '422':
+          $ref: '#/components/responses/SelfBlock'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/blocks/{accountId}:
+    delete:
+      tags:
+        - Blocks
+      summary: Unblock an account
+      description: |
+        Removes the caller's block on `accountId`, if present. Returns `204` idempotently.
+        Unblocking never restores a friendship or sending rights; a new invitation accepted
+        by both parties is required. Previously blocked post history becomes eligible for
+        both views again, except posts hidden by the recipient, retracted by the sender,
+        or removed by deletion.
+      operationId: unblockAccount
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '204':
+          description: The caller no longer blocks the account.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/posts:
+    post:
+      tags:
+        - Posts
+      summary: Send a private note and/or attachment to one friend
+      description: |
+        Sends one post to one current mutual friend. The authenticated account is the
+        sender; a sender identifier is never accepted. The body is `multipart/form-data`
+        with `recipientId` and either a nonblank `note` (at most 2,000 Unicode code
+        points), one `attachment` (JPEG, PNG, or animated GIF up to 10 MiB), or both.
+
+        For media, the service stages the upload privately, validates and decodes it under
+        resource limits, strips location metadata, and generates a still preview. It
+        rechecks friendship and blocks in the publication transaction, then commits the
+        post and media reference together. A failure returns an error and never exposes a
+        partial post or marks it delivered.
+
+        `Idempotency-Key` is a sender-scoped request ID. The first successful publication
+        returns `201`. A retry with the same key and identical recipient, note, and
+        attachment bytes returns `200` with the original post representation and the
+        same post ID. The same key with different content returns
+        `409 idempotency_conflict`. A new send must use a new key.
+      operationId: sendPost
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SendPostRequest'
+            encoding:
+              attachment:
+                contentType: image/jpeg, image/png, image/gif
+            examples:
+              noteOnly:
+                summary: Note-only send to a mutual friend
+                value:
+                  recipientId: '22222222-2222-4222-8222-222222222222'
+                  note: Remember to bring the blue notebook.
+      responses:
+        '201':
+          description: Post created and visible to sender and recipient.
+          headers:
+            Location:
+              description: API-relative path of the created post resource.
+              schema:
+                type: string
+              example: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd
+            Idempotency-Replayed:
+              description: False when this request created the post.
+              schema:
+                type: boolean
+                enum:
+                  - false
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Post'
+              examples:
+                successfulSend:
+                  summary: Alice successfully sends an animated GIF to Bob
+                  value:
+                    id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+                    sender:
+                      id: '11111111-1111-4111-8111-111111111111'
+                      displayName: Alice
+                    recipient:
+                      id: '22222222-2222-4222-8222-222222222222'
+                      displayName: Bob
+                    note: Look at this animated find from the weekend.
+                    createdAt: '2026-12-17T03:30:00Z'
+                    media:
+                      kind: gif
+                      contentType: image/gif
+                      sizeBytes: 842173
+                      width: 480
+                      height: 320
+                      frameCount: 24
+                      previewPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/preview
+                      mediaPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/media
+        '200':
+          description: |
+            This is an identical retry of an already successful send. Returns the
+            original post representation; no additional post was created.
+          headers:
+            Location:
+              description: API-relative path of the original post resource.
+              schema:
+                type: string
+              example: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd
+            Idempotency-Replayed:
+              description: True when the response replays an earlier send.
+              schema:
+                type: boolean
+                enum:
+                  - true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Post'
+              examples:
+                identicalRetry:
+                  summary: Identical retry returns the original post
+                  value:
+                    id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+                    sender:
+                      id: '11111111-1111-4111-8111-111111111111'
+                      displayName: Alice
+                    recipient:
+                      id: '22222222-2222-4222-8222-222222222222'
+                      displayName: Bob
+                    note: Look at this animated find from the weekend.
+                    createdAt: '2026-12-17T03:30:00Z'
+                    media:
+                      kind: gif
+                      contentType: image/gif
+                      sizeBytes: 842173
+                      width: 480
+                      height: 320
+                      frameCount: 24
+                      previewPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/preview
+                      mediaPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/media
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/FriendshipRequired'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '413':
+          $ref: '#/components/responses/AttachmentTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMedia'
+        '422':
+          $ref: '#/components/responses/InvalidMedia'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/posts/received:
+    get:
+      tags:
+        - Posts
+      summary: List the caller's received posts
+      description: |
+        Returns a page of posts received by the authenticated account, newest first.
+        This is a query over posts addressed to the caller, not a copy of the sender's
+        wall. The default page size is 24 previews and the maximum is 50. Each preview
+        contains sender, creation time, a short note excerpt, and media metadata/paths.
+        Posts hidden by the recipient, retracted by the sender, suppressed by a block, or
+        removed by account deletion are excluded. Cursors are opaque and bound to this
+        list; pass `nextCursor` back unchanged to fetch older posts.
+      operationId: listReceivedPosts
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/PageLimit'
+      responses:
+        '200':
+          description: A newest-first page of received previews.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceivedPage'
+              examples:
+                firstPage:
+                  summary: First page with one media post and another post remaining
+                  value:
+                    items:
+                      - id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+                        sender:
+                          id: '11111111-1111-4111-8111-111111111111'
+                          displayName: Alice
+                        createdAt: '2026-12-17T03:30:00Z'
+                        notePreview: Look at this animated find from the weekend.
+                        media:
+                          kind: gif
+                          contentType: image/gif
+                          sizeBytes: 842173
+                          width: 480
+                          height: 320
+                          frameCount: 24
+                          previewPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/preview
+                          mediaPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/media
+                    nextCursor: c3YxLnJlY2VpdmVkLmV4YW1wbGUuMQ
+                lastPage:
+                  summary: Last page has no next cursor
+                  value:
+                    items:
+                      - id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+                        sender:
+                          id: '11111111-1111-4111-8111-111111111111'
+                          displayName: Alice
+                        createdAt: '2026-12-17T03:05:00Z'
+                        notePreview: Remember to bring the blue notebook.
+                        media: null
+                    nextCursor: null
+        '400':
+          $ref: '#/components/responses/InvalidCursor'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/posts/sent:
+    get:
+      tags:
+        - Posts
+      summary: List the caller's sent posts
+      description: |
+        Returns a page of posts sent by the authenticated account, newest first. Only the
+        sender's own outgoing posts are included; this never returns the recipient's wall
+        or a received list. Recipient hiding does not remove a post from the sender's Sent
+        list. Retracted posts, posts suppressed by a block, and posts removed by account
+        deletion are excluded. Pagination, cursor, and page-size rules match the received
+        list, with a cursor bound to the sent list.
+      operationId: listSentPosts
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/PageLimit'
+      responses:
+        '200':
+          description: A newest-first page of sent previews.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SentPage'
+              examples:
+                firstPage:
+                  summary: First page of sent posts
+                  value:
+                    items:
+                      - id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+                        recipient:
+                          id: '22222222-2222-4222-8222-222222222222'
+                          displayName: Bob
+                        createdAt: '2026-12-17T03:30:00Z'
+                        notePreview: Look at this animated find from the weekend.
+                        media:
+                          kind: gif
+                          contentType: image/gif
+                          sizeBytes: 842173
+                          width: 480
+                          height: 320
+                          frameCount: 24
+                          previewPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/preview
+                          mediaPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/media
+                      - id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+                        recipient:
+                          id: '22222222-2222-4222-8222-222222222222'
+                          displayName: Bob
+                        createdAt: '2026-12-17T03:05:00Z'
+                        notePreview: Remember to bring the blue notebook.
+                        media: null
+                    nextCursor: null
+        '400':
+          $ref: '#/components/responses/InvalidCursor'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/posts/{postId}:
+    get:
+      tags:
+        - Posts
+      summary: Read a post
+      description: |
+        Returns full post text and media metadata to its sender or recipient. The caller
+        is derived from the token. Access is evaluated on every request: hidden posts are
+        inaccessible to their recipient, blocked pairs are inaccessible to both, and
+        retracted or deletion-removed posts are inaccessible to both. A nonexistent post
+        and any inaccessible post return the same `PostNotFound` response. Only
+        API-relative media paths are returned; object-storage details are never exposed.
+      operationId: getPost
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: The accessible post.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Post'
+              examples:
+                receivedDetail:
+                  summary: Bob reads the post Alice sent him
+                  value:
+                    id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+                    sender:
+                      id: '11111111-1111-4111-8111-111111111111'
+                      displayName: Alice
+                    recipient:
+                      id: '22222222-2222-4222-8222-222222222222'
+                      displayName: Bob
+                    note: Look at this animated find from the weekend.
+                    createdAt: '2026-12-17T03:30:00Z'
+                    media:
+                      kind: gif
+                      contentType: image/gif
+                      sizeBytes: 842173
+                      width: 480
+                      height: 320
+                      frameCount: 24
+                      previewPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/preview
+                      mediaPath: /v1/posts/dddddddd-dddd-4ddd-8ddd-dddddddddddd/media
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PostNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/posts/{postId}/preview:
+    get:
+      tags:
+        - Posts
+      summary: Fetch a post's preview thumbnail
+      description: |
+        Streams the generated still JPEG preview for an accessible post with media. The
+        same sender/recipient and lifecycle checks as post detail apply, including hidden,
+        blocked, retracted, and deleted state. The response is authorized and proxied by
+        the API; it is never a public storage URL or redirect. Posts without media and
+        inaccessible or missing posts use the same `PostNotFound` response.
+      operationId: getPostPreview
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: Still JPEG preview of the post's media.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/NoSniff'
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PostNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/posts/{postId}/media:
+    get:
+      tags:
+        - Posts
+      summary: Fetch a post's full media
+      description: |
+        Streams the sanitized full media bytes for an accessible post with media, with
+        `Content-Type` matching `media.contentType`. Animated GIF frames and timing are
+        preserved. Authorization is repeated per request with the same rules as post
+        detail, including recipient-only hiding and both-party blocking suppression. The
+        API proxies the bytes and never returns a public storage path, signed URL, or
+        redirect to object storage. Inaccessible, missing, or note-only posts use the
+        same `PostNotFound` response.
+      operationId: getPostMedia
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: Full sanitized media bytes.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/NoSniff'
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/gif:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PostNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/posts/{postId}/hide:
+    post:
+      tags:
+        - Posts
+      summary: Hide a received post from the recipient's view
+      description: |
+        Recipient-only action that removes a post from the authenticated recipient's
+        received list and denies the recipient detail, preview, and media access. The
+        sender keeps access and still sees the post in Sent. Hiding does not delete the
+        post, does not purge media, and is not visible to the sender. Repeating hide as
+        the same recipient returns `204`. A sender, third account, or inaccessible,
+        retracted, blocked, or deleted post receives the shared `PostNotFound` response.
+      operationId: hidePost
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '204':
+          description: The post is hidden for the caller's received view.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PostNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/posts/{postId}/retract:
+    post:
+      tags:
+        - Posts
+      summary: Retract a sent post
+      description: |
+        Sender-only action that removes the post for both sender and recipient
+        immediately, including from lists, detail, preview, and full-media endpoints.
+        Live media is scheduled for purge within 24 hours; retraction records remain so
+        cleanup and backups cannot restore access. Repeating retract as the same sender
+        returns `204` without recreating anything. A recipient, third account, or
+        inaccessible, blocked, or deletion-removed post receives the shared
+        `PostNotFound` response.
+      operationId: retractPost
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '204':
+          description: The post is retracted for both parties.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PostNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access token from the configured managed identity provider. The service verifies
+        issuer, audience, signature, expiry, and a verified email before mapping
+        `(issuer, subject)` to one account. Caller identity is never taken from a request
+        body or sender parameter.
+  parameters:
+    InvitationId:
+      name: invitationId
+      in: path
+      required: true
+      description: Identifier of an invitation created by the caller.
+      schema:
+        type: string
+        format: uuid
+      example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      description: Identifier of the other account for a friendship removal or block removal.
+      schema:
+        type: string
+        format: uuid
+      example: '22222222-2222-4222-8222-222222222222'
+    PostId:
+      name: postId
+      in: path
+      required: true
+      description: Identifier of a post.
+      schema:
+        type: string
+        format: uuid
+      example: dddddddd-dddd-4ddd-8ddd-dddddddddddd
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Sender-scoped request ID. Generate a new UUID for each distinct send; reuse the
+        same value only to retry the identical recipient, note, and attachment bytes.
+        Another account may independently use the same value.
+      schema:
+        type: string
+        format: uuid
+      example: 6f1c2d8a-4b3e-4f5a-9c7d-1e2f3a4b5c6d
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        Opaque tamper-evident cursor from `nextCursor` of the previous page for this same
+        list. Omit for the first page. Must be returned verbatim; do not parse or reuse a
+        received-list cursor on the sent list. Invalid or wrong-list cursors return `400`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+      example: c3YxLnJlY2VpdmVkLmV4YW1wbGUuMQ
+    PageLimit:
+      name: limit
+      in: query
+      required: false
+      description: Maximum number of previews in a page. Defaults to 24; maximum 50.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 24
+      example: 24
+  headers:
+    PrivateNoStore:
+      description: Private content must not be stored by shared caches.
+      schema:
+        type: string
+      example: private, no-store
+    NoSniff:
+      description: Prevents MIME type sniffing of media responses.
+      schema:
+        type: string
+      example: nosniff
+    RetryAfter:
+      description: Seconds to wait before retrying a rate-limited request.
+      schema:
+        type: integer
+        minimum: 0
+      example: 60
+  responses:
+    BadRequest:
+      description: The request body is missing or violates a field constraint.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            validationFailed:
+              summary: Note and attachment are both missing
+              value:
+                code: validation_failed
+                message: Provide a nonblank note or a valid attachment.
+    Unauthorized:
+      description: |
+        Missing, invalid, expired, unverified, or deleted-account bearer token. The caller
+        is not identified.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            unauthorized:
+              summary: Authentication required
+              value:
+                code: unauthorized
+                message: Valid authentication is required.
+    RateLimited:
+      description: Too many requests; honor Retry-After before retrying.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            rateLimited:
+              summary: Request rate exceeded
+              value:
+                code: rate_limited
+                message: Too many requests. Retry later.
+    InvitationNotFound:
+      description: |
+        No invitation with this identifier is owned by the caller. Nonexistent and
+        other-account invitations are indistinguishable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            notFound:
+              summary: Invitation not available to this caller
+              value:
+                code: invitation_not_found
+                message: Invitation not found.
+    InvitationNotCancelable:
+      description: The invitation has already been accepted and cannot be canceled.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            accepted:
+              summary: Accepted invitation cannot be canceled
+              value:
+                code: invitation_not_cancelable
+                message: An accepted invitation cannot be canceled.
+    InvitationUnavailable:
+      description: |
+        The code is not active because it was already redeemed, canceled, expired, or does
+        not identify an invitation available to the caller. Single-use acceptance allows
+        only one winner.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            unavailable:
+              summary: Expired, canceled, or already used code
+              value:
+                code: invitation_unavailable
+                message: This invitation is no longer available.
+    Blocked:
+      description: Either account currently blocks the other; the pair cannot interact.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            blocked:
+              summary: Blocked pair
+              value:
+                code: blocked
+                message: This action is unavailable while either account has blocked the other.
+    AlreadyFriends:
+      description: The accounts are already friends; duplicate friendships are rejected.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            alreadyFriends:
+              summary: Duplicate friendship
+              value:
+                code: already_friends
+                message: These accounts are already friends.
+    SelfInvite:
+      description: An account cannot accept its own invitation code.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            selfInvite:
+              summary: Self-invitation rejected
+              value:
+                code: self_invite
+                message: You cannot accept your own invitation.
+    AccountNotFound:
+      description: No active account exists with this identifier.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            accountNotFound:
+              summary: Account not found
+              value:
+                code: account_not_found
+                message: Account not found.
+    SelfBlock:
+      description: An account cannot block itself.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            selfBlock:
+              summary: Self-block rejected
+              value:
+                code: self_block
+                message: You cannot block yourself.
+    FriendshipRequired:
+      description: |
+        The caller and recipient do not have a current unblocked mutual friendship. This
+        includes a lost friendship, a removed friendship, any block in either direction,
+        or an unknown/non-friend recipient; accounts are not enumerated.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            lostFriendship:
+              summary: Send after the friendship was removed
+              value:
+                code: friendship_required
+                message: A current mutual friendship is required to send.
+    IdempotencyConflict:
+      description: |
+        The same sender reused an Idempotency-Key with a different recipient, note, or
+        attachment byte content. The original post is unchanged; use a new key for a new
+        send.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            conflictingRetry:
+              summary: Same request ID with changed content
+              value:
+                code: idempotency_conflict
+                message: Idempotency-Key was already used with different request content.
+                idempotencyKey: 6f1c2d8a-4b3e-4f5a-9c7d-1e2f3a4b5c6d
+    AttachmentTooLarge:
+      description: The attachment exceeds 10 MiB (10,485,760 bytes).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            tooLarge:
+              summary: Attachment over the size limit
+              value:
+                code: attachment_too_large
+                message: Attachment must not exceed 10 MiB.
+    UnsupportedMedia:
+      description: Attachment MIME type is not image/jpeg, image/png, or image/gif.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            unsupported:
+              summary: Unsupported attachment type
+              value:
+                code: unsupported_media
+                message: Attachment must be JPEG, PNG, or animated GIF.
+    InvalidMedia:
+      description: |
+        The attachment is not a decodable JPEG still, PNG still, or animated GIF with at
+        least two frames, or exceeds server decode limits. The post is not published.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            invalidMedia:
+              summary: Malformed or over-limit media
+              value:
+                code: invalid_media
+                message: Attachment must be a valid JPEG, PNG, or animated GIF within supported limits.
+    PostNotFound:
+      description: |
+        The post does not exist or the caller cannot access it. This exact response is
+        used for never-created posts and for existing posts that are inaccessible because
+        the caller is a third account, the recipient hid the post, the pair is blocked,
+        the sender retracted the post, the account was deleted, or the requested post
+        resource has no such content. Detail, preview, media, hide, and retract all use
+        this shared response without revealing existence or reason.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            inaccessibleOrNonexistent:
+              summary: Same body for nonexistent and inaccessible posts
+              value:
+                code: post_not_found
+                message: Post not found.
+    InvalidCursor:
+      description: |
+        The cursor is malformed, tampered with, or belongs to a different list. Start
+        again without a cursor to load the first page.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            invalidCursor:
+              summary: Rejected cursor
+              value:
+                code: invalid_cursor
+                message: The pagination cursor is invalid for this list.
+  schemas:
+    ErrorCode:
+      type: string
+      description: Stable machine-readable error code.
+      enum:
+        - validation_failed
+        - invalid_cursor
+        - unauthorized
+        - account_not_found
+        - self_block
+        - invitation_not_found
+        - invitation_not_cancelable
+        - invitation_unavailable
+        - self_invite
+        - blocked
+        - already_friends
+        - friendship_required
+        - idempotency_conflict
+        - attachment_too_large
+        - unsupported_media
+        - invalid_media
+        - post_not_found
+        - rate_limited
+    Error:
+      type: object
+      description: Safe client-facing error. Responses never include post text, media bytes, or credentials.
+      required:
+        - code
+        - message
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          minLength: 1
+          description: Human-readable explanation without private content or resource existence details.
+        idempotencyKey:
+          type: string
+          format: uuid
+          description: Echoed only for idempotency_conflict, identifying the conflicting sender-scoped request ID.
+    Account:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - email
+        - displayName
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          description: Verified account email; returned only for the authenticated account.
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        createdAt:
+          type: string
+          format: date-time
+    AccountSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - displayName
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+    Invitation:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - code
+        - inviter
+        - status
+        - createdAt
+        - expiresAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[A-Za-z0-9_-]+$'
+          description: Opaque single-use invite code shown to the inviter for sharing out of band.
+        inviter:
+          $ref: '#/components/schemas/AccountSummary'
+        status:
+          type: string
+          enum:
+            - active
+            - accepted
+            - canceled
+            - expired
+          description: Lifecycle state; expiry is enforced at createdAt + 24 hours.
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          description: Exactly 24 hours after createdAt; the code cannot be redeemed at or after this time.
+    InvitationList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invitation'
+    InviteCodeRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[A-Za-z0-9_-]+$'
+          description: Invite code shared out of band. Never put an account or actor ID here.
+    InvitationPreview:
+      type: object
+      additionalProperties: false
+      required:
+        - inviter
+        - expiresAt
+      properties:
+        inviter:
+          $ref: '#/components/schemas/AccountSummary'
+        expiresAt:
+          type: string
+          format: date-time
+    Friendship:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - friend
+        - friendsSince
+      properties:
+        id:
+          type: string
+          format: uuid
+        friend:
+          $ref: '#/components/schemas/AccountSummary'
+        friendsSince:
+          type: string
+          format: date-time
+    FriendshipList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Friendship'
+    Block:
+      type: object
+      additionalProperties: false
+      required:
+        - account
+        - blockedAt
+      properties:
+        account:
+          $ref: '#/components/schemas/AccountSummary'
+        blockedAt:
+          type: string
+          format: date-time
+    BlockList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Block'
+    BlockRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - accountId
+      properties:
+        accountId:
+          type: string
+          format: uuid
+          description: Target account to block. The caller is derived from the bearer token.
+    SendPostRequest:
+      type: object
+      additionalProperties: false
+      description: |
+        Multipart send body. Provide `recipientId` and at least one of `note` or
+        `attachment`; both may be present. A present `note` must contain at least one
+        non-whitespace character and be at most 2,000 Unicode code points. An attachment
+        must be JPEG, PNG, or animated GIF (at least two frames) and at most 10 MiB.
+        A sender ID is never accepted; the caller is derived from the token.
+      required:
+        - recipientId
+      anyOf:
+        - required:
+            - note
+        - required:
+            - attachment
+      properties:
+        recipientId:
+          type: string
+          format: uuid
+          description: One current mutual friend who will receive the post.
+        note:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '\S'
+          description: Nonblank note; optional when an attachment is present.
+        attachment:
+          type: string
+          format: binary
+          description: One JPEG, PNG, or animated GIF file up to 10,485,760 bytes.
+    MediaInfo:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required:
+        - kind
+        - contentType
+        - sizeBytes
+        - width
+        - height
+        - frameCount
+        - previewPath
+        - mediaPath
+      properties:
+        kind:
+          type: string
+          enum:
+            - jpeg
+            - png
+            - gif
+          description: GIF must be animated; JPEG and PNG are still images.
+        contentType:
+          type: string
+          enum:
+            - image/jpeg
+            - image/png
+            - image/gif
+        sizeBytes:
+          type: integer
+          minimum: 1
+          maximum: 10485760
+        width:
+          type: integer
+          minimum: 1
+        height:
+          type: integer
+          minimum: 1
+        frameCount:
+          type: integer
+          minimum: 1
+          description: 1 for JPEG/PNG; at least 2 for an accepted animated GIF.
+        previewPath:
+          type: string
+          pattern: '^/v1/posts/[^/]+/preview$'
+          description: API-relative path to the still JPEG preview endpoint; never an object-storage path.
+        mediaPath:
+          type: string
+          pattern: '^/v1/posts/[^/]+/media$'
+          description: API-relative path to the authorized full-media endpoint; never a public storage URL.
+    Post:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - sender
+        - recipient
+        - note
+        - createdAt
+        - media
+      properties:
+        id:
+          type: string
+          format: uuid
+        sender:
+          $ref: '#/components/schemas/AccountSummary'
+        recipient:
+          $ref: '#/components/schemas/AccountSummary'
+        note:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 2000
+          pattern: '\S'
+          description: Full nonblank note, or null for an attachment-only post.
+        createdAt:
+          type: string
+          format: date-time
+        media:
+          $ref: '#/components/schemas/MediaInfo'
+    ReceivedPreview:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - sender
+        - createdAt
+        - notePreview
+        - media
+      properties:
+        id:
+          type: string
+          format: uuid
+        sender:
+          $ref: '#/components/schemas/AccountSummary'
+        createdAt:
+          type: string
+          format: date-time
+        notePreview:
+          type: string
+          nullable: true
+          maxLength: 160
+          description: Prefix of up to 160 Unicode code points of the note, or null if no note exists.
+        media:
+          $ref: '#/components/schemas/MediaInfo'
+    SentPreview:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - recipient
+        - createdAt
+        - notePreview
+        - media
+      properties:
+        id:
+          type: string
+          format: uuid
+        recipient:
+          $ref: '#/components/schemas/AccountSummary'
+        createdAt:
+          type: string
+          format: date-time
+        notePreview:
+          type: string
+          nullable: true
+          maxLength: 160
+          description: Prefix of up to 160 Unicode code points of the note, or null if no note exists.
+        media:
+          $ref: '#/components/schemas/MediaInfo'
+    ReceivedPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/ReceivedPreview'
+        nextCursor:
+          type: string
+          nullable: true
+          maxLength: 2048
+          description: Opaque cursor for the next older page, or null when no older page exists.
+    SentPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/SentPreview'
+        nextCursor:
+          type: string
+          nullable: true
+          maxLength: 2048
+          description: Opaque cursor for the next older page, or null when no older page exists.

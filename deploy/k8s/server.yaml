@@ -1,0 +1,124 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: connect-board-media
+  namespace: connect-board
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: connect-board-server
+  namespace: connect-board
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: connect-board-server
+  template:
+    metadata:
+      labels:
+        app: connect-board-server
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: server
+          image: connect-board-server:staging
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: connect-board-server
+          env:
+            - name: CB_LISTEN_HOST
+              value: "0.0.0.0"
+            - name: CB_LISTEN_PORT
+              value: "8080"
+            - name: CB_MEDIA_ROOT
+              value: /var/lib/connect-board/media
+          volumeMounts:
+            - name: media
+              mountPath: /var/lib/connect-board/media
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+      volumes:
+        - name: media
+          persistentVolumeClaim:
+            claimName: connect-board-media
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: connect-board-server
+  namespace: connect-board
+spec:
+  selector:
+    app: connect-board-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: connect-board-api
+  namespace: connect-board
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.middlewares: connect-board-redirect-https@kubernetescrd
+spec:
+  tls:
+    - hosts:
+        - api.connect-board.example
+      secretName: connect-board-tls
+  rules:
+    - host: api.connect-board.example
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: connect-board-server
+                port:
+                  name: http
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redirect-https
+  namespace: connect-board
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true

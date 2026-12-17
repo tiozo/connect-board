@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Board — UI demo screenshots</title>
+<style>
+  :root {
+    --paper: #f8f5ec;
+    --ink: #233c37;
+    --muted: #516962;
+    --line: #d9d4c6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 24px 64px;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    line-height: 1.5;
+  }
+  header, main, footer { max-width: 1120px; margin: 0 auto; }
+  header h1 {
+    margin: 0 0 4px;
+    font-size: 34px;
+    letter-spacing: -0.01em;
+  }
+  header p { margin: 0 0 8px; color: var(--muted); }
+  .flow {
+    margin: 20px 0 36px;
+    padding: 16px 20px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #ffffff;
+    color: var(--muted);
+  }
+  .flow strong { color: var(--ink); }
+  .gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 28px;
+  }
+  figure {
+    margin: 0;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 16px;
+  }
+  figure img {
+    display: block;
+    width: 100%;
+    max-width: 390px;
+    height: auto;
+    margin: 0 auto;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+  }
+  figcaption {
+    margin-top: 14px;
+    text-align: center;
+  }
+  figcaption .step {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  figcaption .title {
+    display: block;
+    margin-top: 2px;
+    font-size: 17px;
+    font-weight: 600;
+  }
+  figcaption .note {
+    display: block;
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  footer {
+    margin-top: 40px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Connect Board — UI demo</h1>
+  <p>Real Qt Quick screens captured at 390 × 780 with synthetic local fixtures. No backend, provider or device required.</p>
+  <div class="flow">
+    <strong>UI flow:</strong> welcome board (sample posts) → sign in → my board → GIF viewer → note viewer →
+    friends → compose with delivered state → account with masked token and invite codes.
+  </div>
+</header>
+<main>
+  <div class="gallery">
+    <figure>
+      <img src="01-welcome-board.png" alt="Signed-out board showing sample posts and a Sign in button">
+      <figcaption>
+        <span class="step">01 · Welcome</span>
+        <span class="title">Welcome board</span>
+        <span class="note">Signed-out sample posts with the Sign in entry point.</span>
+      </figcaption>
+    </figure>
+    <figure>
+      <img src="02-my-board.png" alt="Signed-in board with six mixed note, image and GIF cards">
+      <figcaption>
+        <span class="step">02 · Board</span>
+        <span class="title">My board</span>
+        <span class="note">Signed-in grid with mixed notes, generated images and GIF previews.</span>
+      </figcaption>
+    </figure>
+    <figure>
+      <img src="03-gif-viewer.png" alt="Focused GIF post with caption and Pause control">
+      <figcaption>
+        <span class="step">03 · Viewer</span>
+        <span class="title">GIF viewer</span>
+        <span class="note">Focused animated post with full caption and Pause control.</span>
+      </figcaption>
+    </figure>
+    <figure>
+      <img src="04-note-viewer.png" alt="Focused text post in the viewer">
+      <figcaption>
+        <span class="step">04 · Viewer</span>
+        <span class="title">Note viewer</span>
+        <span class="note">Focused text post with sender, time and board actions.</span>
+      </figcaption>
+    </figure>
+    <figure>
+      <img src="05-friends.png" alt="Friends screen with three friend rows and an active invite code">
+      <figcaption>
+        <span class="step">05 · Friends</span>
+        <span class="title">Friends</span>
+        <span class="note">Friend rows with Remove and Block plus one active invite code.</span>
+      </figcaption>
+    </figure>
+    <figure>
+      <img src="06-compose.png" alt="Compose screen with recipient selected, note filled and Delivered state">
+      <figcaption>
+        <span class="step">06 · Compose</span>
+        <span class="title">Compose</span>
+        <span class="note">Recipient selected, note filled, and visible Delivered state.</span>
+      </figcaption>
+    </figure>
+    <figure>
+      <img src="07-account.png" alt="Account screen with signed-in profile, masked token and invite controls">
+      <figcaption>
+        <span class="step">07 · Account</span>
+        <span class="title">Account</span>
+        <span class="note">Signed-in profile, masked token field and invite controls.</span>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+<footer>
+  Captured from the Qt Quick application in this repository. All names, codes, emails and images are synthetic.
+</footer>
+</body>
+</html>

@@ -1,0 +1,65 @@
+#pragma once
+
+#include "api_result.h"
+#include "database.h"
+#include "identity.h"
+#include "posts.h"
+
+#include <QByteArray>
+#include <QHttpServer>
+#include <QHttpServerResponse>
+#include <QString>
+#include <QUrlQuery>
+
+struct ApiRequest {
+    QByteArray authorization;
+    QByteArray body;
+    QByteArray contentType;
+    QByteArray idempotencyKey;
+    QUrlQuery query;
+};
+
+class Api {
+public:
+    Api(QString databaseUrl, AuthConfig authConfig, QByteArray cursorSecret, QString mediaRoot);
+
+    bool validate(QString* error = nullptr) const;
+    bool registerRoutes(QHttpServer& server);
+
+private:
+    std::optional<VerifiedIdentity> authenticate(const ApiRequest& request) const;
+    bool resolveActiveAccount(
+        const ApiRequest& request,
+        PgConnection& connection,
+        Account& account,
+        ApiResult& error) const;
+
+    QHttpServerResponse handleGetMe(const ApiRequest& request);
+    QHttpServerResponse handleDeleteAccount(const ApiRequest& request);
+    QHttpServerResponse handleCreateInvitation(const ApiRequest& request);
+    QHttpServerResponse handleListInvitations(const ApiRequest& request);
+    QHttpServerResponse handlePreviewInvitation(const ApiRequest& request);
+    QHttpServerResponse handleAcceptInvitation(const ApiRequest& request);
+    QHttpServerResponse handleCancelInvitation(const QString& invitationId, const ApiRequest& request);
+    QHttpServerResponse handleListFriends(const ApiRequest& request);
+    QHttpServerResponse handleRemoveFriend(const QString& accountId, const ApiRequest& request);
+    QHttpServerResponse handleListBlocks(const ApiRequest& request);
+    QHttpServerResponse handleBlockAccount(const ApiRequest& request);
+    QHttpServerResponse handleUnblockAccount(const QString& accountId, const ApiRequest& request);
+    QHttpServerResponse handleSendPost(const ApiRequest& request);
+    QHttpServerResponse handleListReceivedPosts(const ApiRequest& request);
+    QHttpServerResponse handleListSentPosts(const ApiRequest& request);
+    QHttpServerResponse handleGetPost(const QString& postId, const ApiRequest& request);
+    QHttpServerResponse handleGetPostPreview(const QString& postId, const ApiRequest& request);
+    QHttpServerResponse handleGetPostMedia(const QString& postId, const ApiRequest& request);
+    QHttpServerResponse handleHidePost(const QString& postId, const ApiRequest& request);
+    QHttpServerResponse handleRetractPost(const QString& postId, const ApiRequest& request);
+
+    static QHttpServerResponse toResponse(const ApiResult& result);
+
+    QString databaseUrl_;
+    QByteArray cursorSecret_;
+    QString mediaRoot_;
+    TokenVerifier verifier_;
+    PostService posts_;
+};
