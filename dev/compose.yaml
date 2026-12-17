@@ -1,0 +1,58 @@
+# Local development only. Not for staging or production.
+name: connect-board-dev
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: connectboard
+      POSTGRES_PASSWORD: dev-only
+      POSTGRES_DB: connect_board
+    volumes:
+      # The image runs these files once, when the data volume is first created.
+      - ../server/db:/docker-entrypoint-initdb.d:ro
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP on purpose: the temporary init server only listens on a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "connectboard", "-d", "connect_board"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  server:
+    build: &build
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: connect-board-server:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CB_DATABASE_URL: &database postgresql://connectboard:dev-only@postgres:5432/connect_board
+      CB_AUTH_ISSUER: https://dev.connect-board.invalid
+      CB_AUTH_AUDIENCE: connect-board-dev
+      CB_AUTH_PUBLIC_KEY_FILE: /keys/dev-public.pem
+      CB_CURSOR_SECRET: dev-only-cursor-secret
+      CB_LISTEN_HOST: 0.0.0.0
+      CB_LISTEN_PORT: "8080"
+    volumes:
+      - ./.keys/public:/keys:ro
+      - media:/var/lib/connect-board/media
+    ports:
+      - "127.0.0.1:${CB_DEV_PORT:-8080}:8080"
+
+  cleanup:
+    build: *build
+    image: connect-board-server:dev
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CB_DATABASE_URL: *database
+    command: ["sh", "-c", "while true; do connectboard-cleanup --orphans; sleep 900; done"]
+    volumes:
+      - media:/var/lib/connect-board/media
+
+volumes:
+  database:
+  media:
