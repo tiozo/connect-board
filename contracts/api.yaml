@@ -109,6 +109,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     delete:
       tags:
         - Account
@@ -128,6 +130,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/invitations:
     post:
       tags:
@@ -161,6 +165,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     get:
       tags:
         - Invitations
@@ -195,6 +201,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/invitations/preview:
     post:
       tags:
@@ -242,6 +250,8 @@ paths:
           $ref: '#/components/responses/InvitationUnavailable'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/invitations/accept:
     post:
       tags:
@@ -295,6 +305,8 @@ paths:
           $ref: '#/components/responses/SelfInvite'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/invitations/{invitationId}:
     delete:
       tags:
@@ -320,6 +332,8 @@ paths:
           $ref: '#/components/responses/InvitationNotCancelable'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/friends:
     get:
       tags:
@@ -351,6 +365,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/friendships/{accountId}:
     delete:
       tags:
@@ -372,6 +388,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/blocks:
     get:
       tags:
@@ -401,6 +419,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       tags:
         - Blocks
@@ -436,6 +456,8 @@ paths:
           $ref: '#/components/responses/SelfBlock'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/blocks/{accountId}:
     delete:
       tags:
@@ -457,6 +479,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/posts:
     post:
       tags:
@@ -596,6 +620,8 @@ paths:
           $ref: '#/components/responses/InvalidMedia'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/posts/received:
     get:
       tags:
@@ -659,6 +685,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/posts/sent:
     get:
       tags:
@@ -716,6 +744,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/posts/{postId}:
     get:
       tags:
@@ -766,6 +796,8 @@ paths:
           $ref: '#/components/responses/PostNotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/posts/{postId}/preview:
     get:
       tags:
@@ -799,6 +831,8 @@ paths:
           $ref: '#/components/responses/PostNotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/posts/{postId}/media:
     get:
       tags:
@@ -842,6 +876,8 @@ paths:
           $ref: '#/components/responses/PostNotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/posts/{postId}/hide:
     post:
       tags:
@@ -866,6 +902,8 @@ paths:
           $ref: '#/components/responses/PostNotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/posts/{postId}/retract:
     post:
       tags:
@@ -891,6 +929,8 @@ paths:
           $ref: '#/components/responses/PostNotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     bearerAuth:
@@ -1025,6 +1065,21 @@ components:
               value:
                 code: rate_limited
                 message: Too many requests. Retry later.
+    InternalError:
+      description: |
+        The service could not complete the request, for example because the database or
+        media storage is unavailable. Nothing partial becomes visible. Retry a send with
+        the same `Idempotency-Key` so that it cannot be delivered twice.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            internalError:
+              summary: Temporary service failure
+              value:
+                code: internal_error
+                message: Internal server error.
     InvitationNotFound:
       description: |
         No invitation with this identifier is owned by the caller. Nonexistent and
@@ -1250,6 +1305,7 @@ components:
         - invalid_media
         - post_not_found
         - rate_limited
+        - internal_error
     Error:
       type: object
       description: Safe client-facing error. Responses never include post text, media bytes, or credentials.
