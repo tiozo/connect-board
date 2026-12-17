@@ -1,3 +1,4 @@
+# Deletes expired posts and the files waiting in the purge queue.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -24,6 +25,55 @@ spec:
               imagePullPolicy: IfNotPresent
               command:
                 - /usr/local/bin/connectboard-cleanup
+              envFrom:
+                - secretRef:
+                    name: connect-board-server
+              env:
+                - name: CB_MEDIA_ROOT
+                  value: /var/lib/connect-board/media
+              volumeMounts:
+                - name: media
+                  mountPath: /var/lib/connect-board/media
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 250m
+                  memory: 256Mi
+          volumes:
+            - name: media
+              persistentVolumeClaim:
+                claimName: connect-board-media
+---
+# Once a day, also looks through the whole media folder for files nothing refers to.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: connect-board-orphan-files
+  namespace: connect-board
+spec:
+  schedule: "40 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+          containers:
+            - name: cleanup
+              image: connect-board-server:staging
+              imagePullPolicy: IfNotPresent
+              command:
+                - /usr/local/bin/connectboard-cleanup
+                - --orphans
               envFrom:
                 - secretRef:
                     name: connect-board-server

@@ -1,14 +1,19 @@
 #include "cleanup.h"
 
+#include "retention.h"
+
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
-
-#include <utility>
+#include <QStringList>
 
 namespace {
+
+constexpr int kPostBatch = 1000;
+constexpr int kFileBatch = 200;
 
 bool fail(QString* error, const QString& message) {
     if (error) {
@@ -17,15 +22,34 @@ bool fail(QString* error, const QString& message) {
     return false;
 }
 
+QByteArray uuidArray(const QStringList& ids) {
+    return QByteArrayLiteral("{") + ids.join(QLatin1Char(',')).toLatin1() + QByteArrayLiteral("}");
 }
 
-bool runCleanup(PgConnection& connection, const MediaStorage& storage, CleanupSummary* summary, QString* error) {
-    if (storage.root().isEmpty()) {
-        return fail(error, QStringLiteral("Media storage root is not configured."));
+// Deleting the post and queueing its picture is one statement, so neither happens alone.
+bool expirePosts(PgConnection& connection, CleanupSummary* summary, QString* error) {
+    while (true) {
+        PgResult expired = connection.execParams(
+            QByteArrayLiteral("WITH batch AS (SELECT p.id FROM posts p WHERE ") + kPostIsExpired
+                + QByteArrayLiteral(" ORDER BY p.created_at LIMIT $1::int FOR UPDATE SKIP LOCKED), "
+                    "gone AS (DELETE FROM posts p USING batch WHERE p.id = batch.id RETURNING p.media_id), "
+                    "marked AS (UPDATE media SET purge_requested_at = COALESCE(purge_requested_at, now()) WHERE id IN (SELECT media_id FROM gone) RETURNING id), "
+                    "queued AS (INSERT INTO media_purge_jobs (media_id, reason) SELECT id, 'expired' FROM marked "
+                    "ON CONFLICT (media_id) WHERE completed_at IS NULL DO UPDATE SET reason = 'expired') "
+                    "SELECT count(*) FROM gone"),
+            {QByteArray::number(kPostBatch)});
+        if (!expired.ok() || expired.rows() != 1) {
+            return fail(error, QStringLiteral("Unable to delete expired posts."));
+        }
+        const int count = expired.value(0, 0).toInt();
+        summary->postsExpired += count;
+        if (count < kPostBatch) {
+            return true;
+        }
     }
+}
 
-    CleanupSummary result;
-
+bool scheduleAbandonedUploads(PgConnection& connection, QString* error) {
     PgResult stale = connection.execParams(
         QByteArrayLiteral("UPDATE media SET abandoned_at = COALESCE(abandoned_at, now()), purge_requested_at = COALESCE(purge_requested_at, now()) WHERE attached_at IS NULL AND abandoned_at IS NULL AND purged_at IS NULL AND uploaded_at <= now() - interval '24 hours'"));
     if (!stale.ok()) {
@@ -43,77 +67,100 @@ bool runCleanup(PgConnection& connection, const MediaStorage& storage, CleanupSu
     if (!scheduled.ok()) {
         return fail(error, QStringLiteral("Unable to schedule abandoned upload purge jobs."));
     }
+    return true;
+}
 
-    {
+bool purgeFiles(PgConnection& connection, const MediaStorage& storage, CleanupSummary* summary, QString* error) {
+    bool allRemoved = true;
+    QString lastJob = QStringLiteral("00000000-0000-0000-0000-000000000000");
+    while (true) {
         PgTransaction transaction(connection);
         if (!transaction.ok()) {
             return fail(error, QStringLiteral("Unable to start cleanup transaction."));
         }
-
         PgResult pending = connection.execParams(
-            QByteArrayLiteral("SELECT j.id::text, m.id::text, m.storage_key, m.preview_storage_key FROM media_purge_jobs j JOIN media m ON m.id = j.media_id WHERE j.completed_at IS NULL ORDER BY j.id FOR UPDATE OF j, m SKIP LOCKED"));
+            QByteArrayLiteral("SELECT j.id::text, m.id::text, m.storage_key, m.preview_storage_key, j.reason = 'expired' FROM media_purge_jobs j JOIN media m ON m.id = j.media_id WHERE j.completed_at IS NULL AND j.id > $1::uuid ORDER BY j.id LIMIT $2::int FOR UPDATE OF j, m SKIP LOCKED"),
+            {lastJob.toUtf8(), QByteArray::number(kFileBatch)});
         if (!pending.ok()) {
             return fail(error, QStringLiteral("Unable to load pending purge jobs."));
         }
+        if (pending.rows() == 0) {
+            break;
+        }
+        lastJob = pending.value(pending.rows() - 1, 0);
 
+        // While the post still exists its media row is kept, marked as purged. Nothing is kept
+        // once the post has expired.
+        QStringList purgedJobs;
+        QStringList purgedMedia;
+        QStringList expiredMedia;
         for (int row = 0; row < pending.rows(); ++row) {
-            const QString jobId = pending.value(row, 0);
-            const QString mediaId = pending.value(row, 1);
-            const QString storageKey = pending.value(row, 2);
-            const QString previewKey = pending.value(row, 3);
-            if (!storage.remove(storageKey) || !storage.remove(previewKey)) {
-                transaction.rollback();
-                return fail(error, QStringLiteral("Unable to remove media objects."));
+            if (!storage.remove(pending.value(row, 2)) || !storage.remove(pending.value(row, 3))) {
+                allRemoved = false;
+                continue;
             }
-            PgResult purged = connection.execParams(
-                QByteArrayLiteral("UPDATE media SET purged_at = COALESCE(purged_at, now()) WHERE id = $1::uuid"),
-                {mediaId.toUtf8()});
-            if (!purged.ok()) {
-                return fail(error, QStringLiteral("Unable to mark media purged."));
+            ++summary->jobsCompleted;
+            if (pending.value(row, 4) == QStringLiteral("t")) {
+                expiredMedia.append(pending.value(row, 1));
+            } else {
+                purgedJobs.append(pending.value(row, 0));
+                purgedMedia.append(pending.value(row, 1));
             }
-            PgResult completed = connection.execParams(
-                QByteArrayLiteral("UPDATE media_purge_jobs SET completed_at = now() WHERE id = $1::uuid"),
-                {jobId.toUtf8()});
-            if (!completed.ok()) {
-                return fail(error, QStringLiteral("Unable to complete purge job."));
-            }
-            ++result.jobsCompleted;
         }
 
-        if (!transaction.commit()) {
-            return fail(error, QStringLiteral("Unable to commit cleanup transaction."));
+        const bool saved = connection.execParams(
+                QByteArrayLiteral("UPDATE media SET purged_at = COALESCE(purged_at, now()) WHERE id = ANY($1::uuid[])"),
+                {uuidArray(purgedMedia)}).ok()
+            && connection.execParams(
+                QByteArrayLiteral("UPDATE media_purge_jobs SET completed_at = now() WHERE id = ANY($1::uuid[])"),
+                {uuidArray(purgedJobs)}).ok()
+            && connection.execParams(
+                QByteArrayLiteral("DELETE FROM media_purge_jobs WHERE media_id = ANY($1::uuid[])"),
+                {uuidArray(expiredMedia)}).ok()
+            && connection.execParams(
+                QByteArrayLiteral("DELETE FROM media WHERE id = ANY($1::uuid[])"),
+                {uuidArray(expiredMedia)}).ok();
+        if (!saved || !transaction.commit()) {
+            return fail(error, QStringLiteral("Unable to record removed media."));
         }
     }
+    return allRemoved || fail(error, QStringLiteral("Unable to remove media objects."));
+}
 
+}
+
+bool runCleanup(PgConnection& connection, const MediaStorage& storage, CleanupSummary* summary, QString* error) {
+    if (storage.root().isEmpty()) {
+        return fail(error, QStringLiteral("Media storage root is not configured."));
+    }
+    return expirePosts(connection, summary, error)
+        && scheduleAbandonedUploads(connection, error)
+        && purgeFiles(connection, storage, summary, error);
+}
+
+bool removeOrphanFiles(PgConnection& connection, const MediaStorage& storage, CleanupSummary* summary, QString* error) {
+    if (storage.root().isEmpty()) {
+        return fail(error, QStringLiteral("Media storage root is not configured."));
+    }
     PgResult references = connection.execParams(
-        QByteArrayLiteral("SELECT storage_key FROM media WHERE purged_at IS NULL UNION SELECT preview_storage_key FROM media WHERE purged_at IS NULL"));
+        QByteArrayLiteral("SELECT storage_key FROM media WHERE purged_at IS NULL UNION ALL SELECT preview_storage_key FROM media WHERE purged_at IS NULL"));
     if (!references.ok()) {
         return fail(error, QStringLiteral("Unable to load referenced media keys."));
     }
     QSet<QString> activeKeys;
+    activeKeys.reserve(references.rows());
     for (int row = 0; row < references.rows(); ++row) {
         activeKeys.insert(references.value(row, 0));
     }
 
-    QDir root(storage.root());
-    if (root.exists()) {
-        const QDateTime cutoff = QDateTime::currentDateTimeUtc().addSecs(-24 * 60 * 60);
-        const QFileInfoList files = root.entryInfoList(QDir::Files | QDir::Hidden);
-        for (const QFileInfo& file : files) {
-            if (activeKeys.contains(file.fileName())) {
-                continue;
-            }
-            if (file.lastModified().toUTC() > cutoff) {
-                continue;
-            }
-            if (QFile::remove(file.absoluteFilePath())) {
-                ++result.orphanFilesRemoved;
-            }
+    const QDateTime cutoff = QDateTime::currentDateTimeUtc().addSecs(-24 * 60 * 60);
+    QDirIterator files(storage.root(), QDir::Files | QDir::Hidden);
+    while (files.hasNext()) {
+        const QFileInfo file = files.nextFileInfo();
+        if (!activeKeys.contains(file.fileName()) && file.lastModified().toUTC() <= cutoff
+            && QFile::remove(file.absoluteFilePath())) {
+            ++summary->orphanFilesRemoved;
         }
-    }
-
-    if (summary) {
-        *summary = result;
     }
     return true;
 }

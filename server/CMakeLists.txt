@@ -24,6 +24,7 @@ add_library(connectboard_server_lib STATIC
     src/multipart.h
     src/posts.cpp
     src/posts.h
+    src/retention.h
     src/relationships.cpp
     src/relationships.h
 )

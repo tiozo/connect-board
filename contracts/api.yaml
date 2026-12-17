@@ -26,8 +26,11 @@ info:
     - Every detail, preview thumbnail, and full-media response is authorized per request.
       Responses never contain object-storage bucket names, keys, signed URLs, or redirects
       to storage.
+    - A post exists for 24 hours. From `expiresAt` it is absent from lists and every post
+      operation returns the shared not-found response. The service then permanently deletes
+      its note, media, and records. Backups do not contain posts.
     - Hiding removes a post only from its recipient's view. The sender retains access and
-      sees it in Sent. Hidden posts are not deleted and their media is not purged.
+      sees it in Sent. Hiding does not delete the post or its media before it expires.
     - Retraction removes a post from both views immediately. Account deletion removes all
       posts associated with that account from both views immediately.
     - Blocking ends any friendship, prevents new invitations and sends in both directions,
@@ -49,7 +52,8 @@ info:
     - Send retries use `Idempotency-Key`, interpreted only within the caller's account.
       Repeating the same key with the same recipient, note, and attachment bytes returns the
       original post representation without creating a duplicate. Reusing it with changed
-      content returns `409 idempotency_conflict`.
+      content returns `409 idempotency_conflict`. Keys are remembered for as long as the
+      post they created.
 
     ## Media and errors
     - A send contains a nonblank note of at most 2,000 Unicode code points, one attachment,
@@ -555,6 +559,7 @@ paths:
                       displayName: Bob
                     note: Look at this animated find from the weekend.
                     createdAt: '2026-12-17T03:30:00Z'
+                    expiresAt: '2026-12-18T03:30:00Z'
                     media:
                       kind: gif
                       contentType: image/gif
@@ -597,6 +602,7 @@ paths:
                       displayName: Bob
                     note: Look at this animated find from the weekend.
                     createdAt: '2026-12-17T03:30:00Z'
+                    expiresAt: '2026-12-18T03:30:00Z'
                     media:
                       kind: gif
                       contentType: image/gif
@@ -634,8 +640,8 @@ paths:
         This is a query over posts addressed to the caller, not a copy of the sender's
         wall. The default page size is 24 previews and the maximum is 50. Each preview
         contains sender, creation time, a short note excerpt, and media metadata/paths.
-        Posts hidden by the recipient, retracted by the sender, suppressed by a block, or
-        removed by account deletion are excluded. Cursors are opaque and bound to this
+        Posts that expired, were hidden by the recipient, retracted by the sender, suppressed
+        by a block, or removed by account deletion are excluded. Cursors are opaque and bound to this
         list; pass `nextCursor` back unchanged to fetch older posts.
       operationId: listReceivedPosts
       parameters:
@@ -658,6 +664,7 @@ paths:
                           id: '11111111-1111-4111-8111-111111111111'
                           displayName: Alice
                         createdAt: '2026-12-17T03:30:00Z'
+                        expiresAt: '2026-12-18T03:30:00Z'
                         notePreview: Look at this animated find from the weekend.
                         media:
                           kind: gif
@@ -678,6 +685,7 @@ paths:
                           id: '11111111-1111-4111-8111-111111111111'
                           displayName: Alice
                         createdAt: '2026-12-17T03:05:00Z'
+                        expiresAt: '2026-12-18T03:05:00Z'
                         notePreview: Remember to bring the blue notebook.
                         media: null
                     nextCursor: null
@@ -698,7 +706,7 @@ paths:
         Returns a page of posts sent by the authenticated account, newest first. Only the
         sender's own outgoing posts are included; this never returns the recipient's wall
         or a received list. Recipient hiding does not remove a post from the sender's Sent
-        list. Retracted posts, posts suppressed by a block, and posts removed by account
+        list. Expired posts, retracted posts, posts suppressed by a block, and posts removed by account
         deletion are excluded. Pagination, cursor, and page-size rules match the received
         list, with a cursor bound to the sent list.
       operationId: listSentPosts
@@ -722,6 +730,7 @@ paths:
                           id: '22222222-2222-4222-8222-222222222222'
                           displayName: Bob
                         createdAt: '2026-12-17T03:30:00Z'
+                        expiresAt: '2026-12-18T03:30:00Z'
                         notePreview: Look at this animated find from the weekend.
                         media:
                           kind: gif
@@ -737,6 +746,7 @@ paths:
                           id: '22222222-2222-4222-8222-222222222222'
                           displayName: Bob
                         createdAt: '2026-12-17T03:05:00Z'
+                        expiresAt: '2026-12-18T03:05:00Z'
                         notePreview: Remember to bring the blue notebook.
                         media: null
                     nextCursor: null
@@ -783,6 +793,7 @@ paths:
                       displayName: Bob
                     note: Look at this animated find from the weekend.
                     createdAt: '2026-12-17T03:30:00Z'
+                    expiresAt: '2026-12-18T03:30:00Z'
                     media:
                       kind: gif
                       contentType: image/gif
@@ -914,8 +925,8 @@ paths:
       description: |
         Sender-only action that removes the post for both sender and recipient
         immediately, including from lists, detail, preview, and full-media endpoints.
-        Live media is scheduled for purge within 24 hours; retraction records remain so
-        cleanup and backups cannot restore access. Repeating retract as the same sender
+        Live media is scheduled for purge within 24 hours, and the remaining record is
+        deleted when the post would have expired. Repeating retract as the same sender
         returns `204` without recreating anything. A recipient, third account, or
         inaccessible, blocked, or deletion-removed post receives the shared
         `PostNotFound` response.
@@ -1257,7 +1268,7 @@ components:
         The post does not exist or the caller cannot access it. This exact response is
         used for never-created posts and for existing posts that are inaccessible because
         the caller is a third account, the recipient hid the post, the pair is blocked,
-        the sender retracted the post, the account was deleted, or the requested post
+        the sender retracted the post, the post expired, the account was deleted, or the requested post
         resource has no such content. Detail, preview, media, hide, and retract all use
         this shared response without revealing existence or reason.
       content:
@@ -1571,6 +1582,12 @@ components:
           type: string
           pattern: '^/v1/posts/[^/]+/media$'
           description: API-relative path to the authorized full-media endpoint; never a public storage URL.
+    ExpiresAt:
+      type: string
+      format: date-time
+      description: |
+        24 hours after `createdAt`. From this moment the post is unavailable to both
+        accounts, and the service deletes it.
     Post:
       type: object
       additionalProperties: false
@@ -1580,6 +1597,7 @@ components:
         - recipient
         - note
         - createdAt
+        - expiresAt
         - media
       properties:
         id:
@@ -1599,6 +1617,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        expiresAt:
+          $ref: '#/components/schemas/ExpiresAt'
         media:
           $ref: '#/components/schemas/MediaInfo'
     ReceivedPreview:
@@ -1608,6 +1628,7 @@ components:
         - id
         - sender
         - createdAt
+        - expiresAt
         - notePreview
         - media
       properties:
@@ -1619,6 +1640,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        expiresAt:
+          $ref: '#/components/schemas/ExpiresAt'
         notePreview:
           type: string
           nullable: true
@@ -1633,6 +1656,7 @@ components:
         - id
         - recipient
         - createdAt
+        - expiresAt
         - notePreview
         - media
       properties:
@@ -1644,6 +1668,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        expiresAt:
+          $ref: '#/components/schemas/ExpiresAt'
         notePreview:
           type: string
           nullable: true

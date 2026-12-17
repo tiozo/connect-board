@@ -1,6 +1,7 @@
 #include "posts.h"
 
 #include "relationships.h"
+#include "retention.h"
 
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -14,7 +15,7 @@
 
 namespace {
 
-constexpr int kPostColumnCount = 16;
+constexpr int kPostColumnCount = 17;
 
 bool isValidUuid(const QString& value) {
     static const QRegularExpression pattern(QStringLiteral("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
@@ -26,7 +27,7 @@ bool isTrue(const QString& value) {
 }
 
 QByteArray postSelect(const QByteArray& extraSelect, const QByteArray& tail) {
-    QByteArray columns = QByteArrayLiteral("p.id::text, s.id::text, s.display_name, r.id::text, r.display_name, p.note IS NOT NULL, COALESCE(p.note, ''), to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), m.id IS NOT NULL, COALESCE(m.kind, ''), COALESCE(m.content_type, ''), COALESCE(m.size_bytes, 0), COALESCE(m.width, 0), COALESCE(m.height, 0), COALESCE(m.frame_count, 0)");
+    QByteArray columns = QByteArrayLiteral("p.id::text, s.id::text, s.display_name, r.id::text, r.display_name, p.note IS NOT NULL, COALESCE(p.note, ''), to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), m.id IS NOT NULL, COALESCE(m.kind, ''), COALESCE(m.content_type, ''), COALESCE(m.size_bytes, 0), COALESCE(m.width, 0), COALESCE(m.height, 0), COALESCE(m.frame_count, 0), to_char((p.created_at + interval '24 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')");
     if (!extraSelect.isEmpty()) {
         columns += QByteArrayLiteral(", ") + extraSelect;
     }
@@ -52,6 +53,7 @@ struct PostRow {
     QString note;
     QString createdAt;
     QString createdAtPrecise;
+    QString expiresAt;
     bool hasMedia = false;
     QString mediaKind;
     QString mediaContentType;
@@ -79,6 +81,7 @@ PostRow postRow(const PgResult& result, int row) {
     value.mediaWidth = result.value(row, 13).toInt();
     value.mediaHeight = result.value(row, 14).toInt();
     value.mediaFrameCount = result.value(row, 15).toInt();
+    value.expiresAt = result.value(row, 16);
     return value;
 }
 
@@ -117,6 +120,7 @@ QJsonObject postJson(const PostRow& row) {
     post.insert(QStringLiteral("recipient"), accountSummary(row.recipientId, row.recipientName));
     post.insert(QStringLiteral("note"), row.hasNote ? QJsonValue(row.note) : QJsonValue(QJsonValue::Null));
     post.insert(QStringLiteral("createdAt"), row.createdAt);
+    post.insert(QStringLiteral("expiresAt"), row.expiresAt);
     post.insert(QStringLiteral("media"), mediaValue(row));
     return post;
 }
@@ -214,6 +218,8 @@ ApiResult listPosts(
         tail = QByteArrayLiteral("WHERE p.recipient_id = $1::uuid AND p.recipient_hidden_at IS NULL AND p.retracted_at IS NULL AND s.deleted_at IS NULL AND r.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = p.sender_id AND b.blocked_id = p.recipient_id) OR (b.blocker_id = p.recipient_id AND b.blocked_id = p.sender_id))");
     }
 
+    tail += QByteArrayLiteral(" AND ") + kPostIsLive;
+
     std::vector<PgParam> params;
     params.push_back(caller.id.toUtf8());
     if (position) {
@@ -243,6 +249,7 @@ ApiResult listPosts(
             item.insert(QStringLiteral("sender"), accountSummary(value.senderId, value.senderName));
         }
         item.insert(QStringLiteral("createdAt"), value.createdAt);
+        item.insert(QStringLiteral("expiresAt"), value.expiresAt);
         item.insert(QStringLiteral("notePreview"), notePreviewValue(value));
         item.insert(QStringLiteral("media"), mediaValue(value));
         items.append(item);
@@ -274,7 +281,7 @@ MediaResource loadMediaResource(PgConnection& connection, const Account& caller,
         return resource;
     }
     PgResult result = connection.execParams(
-        QByteArrayLiteral("SELECT p.sender_id::text, p.recipient_id::text, p.recipient_hidden_at IS NOT NULL, p.retracted_at IS NOT NULL, s.deleted_at IS NOT NULL, r.deleted_at IS NOT NULL, EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = p.sender_id AND b.blocked_id = p.recipient_id) OR (b.blocker_id = p.recipient_id AND b.blocked_id = p.sender_id)), m.id IS NOT NULL, COALESCE(m.content_type, ''), COALESCE(m.storage_key, ''), COALESCE(m.preview_storage_key, '') FROM posts p JOIN accounts s ON s.id = p.sender_id JOIN accounts r ON r.id = p.recipient_id LEFT JOIN media m ON m.id = p.media_id WHERE p.id = $1::uuid"),
+        QByteArrayLiteral("SELECT p.sender_id::text, p.recipient_id::text, p.recipient_hidden_at IS NOT NULL, p.retracted_at IS NOT NULL, s.deleted_at IS NOT NULL, r.deleted_at IS NOT NULL, EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = p.sender_id AND b.blocked_id = p.recipient_id) OR (b.blocker_id = p.recipient_id AND b.blocked_id = p.sender_id)), m.id IS NOT NULL, COALESCE(m.content_type, ''), COALESCE(m.storage_key, ''), COALESCE(m.preview_storage_key, '') FROM posts p JOIN accounts s ON s.id = p.sender_id JOIN accounts r ON r.id = p.recipient_id LEFT JOIN media m ON m.id = p.media_id WHERE p.id = $1::uuid AND ") + kPostIsLive,
         {postId.toUtf8()});
     if (!result.ok() || result.rows() != 1) {
         return resource;
@@ -437,7 +444,7 @@ ApiResult PostService::createPost(PgConnection& connection, const Account& calle
     PgParam noteParam = input.note.has_value() ? PgParam(input.note->toUtf8()) : PgParam();
     PgParam mediaParam = mediaId.has_value() ? PgParam(mediaId->toUtf8()) : PgParam();
     PgResult inserted = connection.execParams(
-        QByteArrayLiteral("INSERT INTO posts (sender_id, recipient_id, note, media_id, idempotency_key, payload_fingerprint) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, decode($6, 'hex')) RETURNING id::text, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')"),
+        QByteArrayLiteral("INSERT INTO posts (sender_id, recipient_id, note, media_id, idempotency_key, payload_fingerprint) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, decode($6, 'hex')) RETURNING id::text, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), to_char((created_at + interval '24 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')"),
         {caller.id.toUtf8(), input.recipientId.toUtf8(), noteParam, mediaParam, key.toUtf8(), fingerprint.toUtf8()});
     if (!inserted.ok()) {
         if (inserted.sqlState() == QStringLiteral("23505")) {
@@ -464,6 +471,7 @@ ApiResult PostService::createPost(PgConnection& connection, const Account& calle
     row.hasNote = input.note.has_value();
     row.note = input.note.value_or(QString());
     row.createdAt = inserted.value(0, 1);
+    row.expiresAt = inserted.value(0, 2);
     if (input.hasAttachment) {
         row.hasMedia = true;
         row.mediaKind = processed.kind;
@@ -492,7 +500,7 @@ ApiResult PostService::getPost(PgConnection& connection, const Account& caller, 
     PgResult result = connection.execParams(
         postSelect(
             QByteArrayLiteral("p.recipient_hidden_at IS NOT NULL, p.retracted_at IS NOT NULL, s.deleted_at IS NOT NULL, r.deleted_at IS NOT NULL, EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = p.sender_id AND b.blocked_id = p.recipient_id) OR (b.blocker_id = p.recipient_id AND b.blocked_id = p.sender_id))"),
-            QByteArrayLiteral("WHERE p.id = $1::uuid")),
+            QByteArrayLiteral("WHERE p.id = $1::uuid AND ") + kPostIsLive),
         {postId.toUtf8()});
     if (!result.ok()) {
         return internalErrorResult();
@@ -507,13 +515,13 @@ ApiResult PostService::getPost(PgConnection& connection, const Account& caller, 
     if (!isSender && !isRecipient) {
         return postNotFound();
     }
-    if (isTrue(result.value(0, 17))
-        || isTrue(result.value(0, 18))
-        || isTrue(result.value(0, 19))
-        || isTrue(result.value(0, 20))) {
+    if (isTrue(result.value(0, kPostColumnCount + 1))
+        || isTrue(result.value(0, kPostColumnCount + 2))
+        || isTrue(result.value(0, kPostColumnCount + 3))
+        || isTrue(result.value(0, kPostColumnCount + 4))) {
         return postNotFound();
     }
-    if (isRecipient && isTrue(result.value(0, 16))) {
+    if (isRecipient && isTrue(result.value(0, kPostColumnCount))) {
         return postNotFound();
     }
     return jsonResult(200, postJson(row));
@@ -554,7 +562,7 @@ ApiResult PostService::hidePost(PgConnection& connection, const Account& caller,
         return postNotFound();
     }
     PgResult updated = connection.execParams(
-        QByteArrayLiteral("UPDATE posts p SET recipient_hidden_at = COALESCE(p.recipient_hidden_at, now()) FROM accounts s, accounts r WHERE p.id = $1::uuid AND p.recipient_id = $2::uuid AND s.id = p.sender_id AND r.id = p.recipient_id AND p.retracted_at IS NULL AND s.deleted_at IS NULL AND r.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = p.sender_id AND b.blocked_id = p.recipient_id) OR (b.blocker_id = p.recipient_id AND b.blocked_id = p.sender_id)) RETURNING p.id"),
+        QByteArrayLiteral("UPDATE posts p SET recipient_hidden_at = COALESCE(p.recipient_hidden_at, now()) FROM accounts s, accounts r WHERE p.id = $1::uuid AND p.recipient_id = $2::uuid AND s.id = p.sender_id AND r.id = p.recipient_id AND p.retracted_at IS NULL AND s.deleted_at IS NULL AND r.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = p.sender_id AND b.blocked_id = p.recipient_id) OR (b.blocker_id = p.recipient_id AND b.blocked_id = p.sender_id)) AND ") + kPostIsLive + QByteArrayLiteral(" RETURNING p.id"),
         {postId.toUtf8(), caller.id.toUtf8()});
     if (!updated.ok()) {
         return internalErrorResult();
@@ -575,7 +583,7 @@ ApiResult PostService::retractPost(PgConnection& connection, const Account& call
     }
 
     PgResult updated = connection.execParams(
-        QByteArrayLiteral("UPDATE posts p SET retracted_at = COALESCE(p.retracted_at, now()) FROM accounts s, accounts r WHERE p.id = $1::uuid AND p.sender_id = $2::uuid AND s.id = p.sender_id AND r.id = p.recipient_id AND s.deleted_at IS NULL AND r.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = p.sender_id AND b.blocked_id = p.recipient_id) OR (b.blocker_id = p.recipient_id AND b.blocked_id = p.sender_id)) RETURNING p.media_id::text"),
+        QByteArrayLiteral("UPDATE posts p SET retracted_at = COALESCE(p.retracted_at, now()) FROM accounts s, accounts r WHERE p.id = $1::uuid AND p.sender_id = $2::uuid AND s.id = p.sender_id AND r.id = p.recipient_id AND s.deleted_at IS NULL AND r.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = p.sender_id AND b.blocked_id = p.recipient_id) OR (b.blocker_id = p.recipient_id AND b.blocked_id = p.sender_id)) AND ") + kPostIsLive + QByteArrayLiteral(" RETURNING p.media_id::text"),
         {postId.toUtf8(), caller.id.toUtf8()});
     if (!updated.ok()) {
         return internalErrorResult();

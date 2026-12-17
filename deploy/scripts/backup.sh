@@ -9,7 +9,10 @@ mkdir -p "$BACKUP_DIR"
 umask 077
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 target="$BACKUP_DIR/connect-board-$stamp.dump.enc"
-pg_dump --format=custom --no-owner --no-privileges --dbname="$CB_DATABASE_URL" \
+# Posts exist for 24 hours and must not outlive that in a backup, so only accounts, friendships,
+# blocks and invitations are saved.
+pg_dump --exclude-table-data=posts --exclude-table-data=media --exclude-table-data=media_purge_jobs \
+    --format=custom --no-owner --no-privileges --dbname="$CB_DATABASE_URL" \
     | openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$BACKUP_KEY_FILE" -out "$target"
 sha256sum "$target" > "$target.sha256"
 echo "Backup written: $target"

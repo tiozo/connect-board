@@ -75,7 +75,7 @@ CREATE TABLE media_purge_jobs (
     requested_at timestamptz NOT NULL DEFAULT now(),
     due_at timestamptz NOT NULL DEFAULT (now() + interval '24 hours'),
     completed_at timestamptz,
-    CONSTRAINT media_purge_jobs_reason_check CHECK (reason IN ('retracted', 'account_deleted', 'abandoned_upload')),
+    CONSTRAINT media_purge_jobs_reason_check CHECK (reason IN ('retracted', 'account_deleted', 'abandoned_upload', 'expired')),
     CONSTRAINT media_purge_jobs_due_check CHECK (
         due_at >= requested_at AND due_at <= requested_at + interval '24 hours'
     ),
@@ -159,5 +159,7 @@ CREATE TABLE posts (
 
 CREATE INDEX posts_received_feed_idx ON posts (recipient_id, created_at DESC, id DESC);
 CREATE INDEX posts_sent_feed_idx ON posts (sender_id, created_at DESC, id DESC);
+-- Lets cleanup read only expired posts, oldest first.
+CREATE INDEX posts_created_at_idx ON posts (created_at);
 
 COMMIT;

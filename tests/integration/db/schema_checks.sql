@@ -491,6 +491,11 @@ BEGIN
     IF def NOT LIKE '%(sender_id, created_at DESC, id DESC)%' THEN
         RAISE EXCEPTION 'sent feed index definition mismatch: %', def;
     END IF;
+
+    SELECT pg_get_indexdef('posts_created_at_idx'::regclass) INTO def;
+    IF def NOT LIKE '%(created_at)%' THEN
+        RAISE EXCEPTION 'expiry index definition mismatch: %', def;
+    END IF;
 END;
 $check$;
 

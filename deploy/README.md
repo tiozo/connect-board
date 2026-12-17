@@ -18,6 +18,10 @@ For a registry, push `connect-board-server:staging` and update `deploy/k8s/kusto
 
 The image contains `connectboard-server`, `connectboard-cleanup`, `connectboard-migrate`, `connect-board-backup`, and `connect-board-restore`. The server runs as UID 10001 with media under `/var/lib/connect-board/media`.
 
+## Post lifetime
+
+Posts exist for 24 hours. The server refuses them from that moment, and the `connect-board-cleanup` CronJob deletes the post, its records and its files within the next 15 minutes. `connect-board-orphan-files` runs daily and also removes files that nothing refers to. Backups leave out posts, media and purge jobs. Don't take snapshots of the PostgreSQL or media volumes, because those would keep posts for longer.
+
 ## Create secrets and deploy
 
 ```sh
@@ -49,7 +53,7 @@ kubectl -n connect-board rollout status deployment/connect-board-server
 ## Staging verification checklist
 
 - HTTPS: confirm HTTP redirects to HTTPS and the TLS certificate matches the staging hostname.
-- Media proxy: send a note-only post and a JPEG/PNG/animated GIF post, then retrieve `/v1/posts/{id}/preview` and `/v1/posts/{id}/media` with the recipient token; verify JPEG preview, original content type, animation, and that a third account receives the shared `post_not_found` body.
+- Media proxy: send a note-only post and a JPEG/PNG/animated GIF post, then retrieve `/v1/posts/{id}/preview` and `/v1/posts/{id}/media` with the recipient token; verify JPEG preview, content type, animation, and that a third account receives the shared `post_not_found` body.
 - Logs: run `kubectl -n connect-board logs deployment/connect-board-server` and job logs; confirm no bearer tokens, note text, post bodies, credentials, storage keys, or public signed URLs are logged. The server only logs startup/error status without request content.
 - Load: run `tests/load/k6_notes.js` from a second client machine following `tests/load/README.md` (50 accounts, 10 MiB attachment, heavy GIF, pagination during concurrent inserts, cleanup timing).
 - Encryption at rest: confirm the K3s storage class/volume backing PostgreSQL, media, backups, and any snapshot copy encrypts data at rest; record the volume/encryption evidence in the release ticket.
@@ -79,14 +83,14 @@ BACKUP_KEY_FILE='./backup-key' \
 deploy/scripts/restore.sh
 ```
 
-After restore, point a separately built API at the restored database and media copy, then verify:
+After restore, point a separately built API at the restored database and an empty media volume, then verify:
 
-- Account/friendship/invitation/post counts match expectations.
-- Every `posts.media_id` references a `media` row and every active media row has `storage_key` and `preview_storage_key` files present in the restored media volume; purged media has no live files.
-- Each restored media file matches its metadata and a sample post detail/preview/media flow works with the restored auth provider key.
-- Retracted/deleted post records remain inaccessible; pending purge jobs complete under the cleanup CronJob.
+- Account, friendship, block and invitation counts match expectations.
+- `posts`, `media` and `media_purge_jobs` are empty. Live posts are lost in a restore by design.
+- Deleted accounts remain inaccessible, and a new post with a picture can be sent and read.
+- Start with an empty media volume.
 
-Record the backup timestamp, restored database version, API image tag, file/metadata agreement result, and any mismatches.
+Record the backup timestamp, restored database version, API image tag, and any mismatches.
 
 ## Secret rotation
 
@@ -100,7 +104,7 @@ Record the backup timestamp, restored database version, API image tag, file/meta
 
 1. Keep the previous image tag; if a release fails, run `kubectl -n connect-board rollout undo deployment/connect-board-server` (or patch the image tag back).
 2. Scale API to zero before restoring the database if schema/data rollback is required; restore the last verified encrypted backup into a fresh PostgreSQL volume using `deploy/scripts/restore.sh`.
-3. Restore the matching media volume snapshot/backup and verify database/media agreement before scaling API back up.
+3. Empty the media volume before scaling the API back up. Backups contain no posts, so the old files have no owner.
 4. Record the incident, backup timestamp, restored image tag, and verification results.
 
 ## Load test handoff

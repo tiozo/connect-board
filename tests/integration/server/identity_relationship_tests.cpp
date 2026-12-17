@@ -164,6 +164,8 @@ private slots:
     void locationMetadata_data();
     void locationMetadata();
     void deletionAndCleanup();
+    void postsAreDeletedAfterOneDay();
+    void cleanupContinuesPastStuckFiles();
     void picturesAreStoredSmaller();
     void privacyMatrix_data();
     void privacyMatrix();
@@ -2158,6 +2160,8 @@ void IdentityRelationshipTests::deletionAndCleanup() {
     QVERIFY(QDir().rmdir(preview));
     QVERIFY(QFile::rename(preview + ".saved", preview));
     QVERIFY2(runCleanup(connection, storage, &interruptedCleanup, &cleanupError), qPrintable(cleanupError));
+    QVERIFY(QFile::exists(orphanOld));
+    QVERIFY2(removeOrphanFiles(connection, storage, &interruptedCleanup, &cleanupError), qPrintable(cleanupError));
     QVERIFY(!QFile::exists(orphanOld));
     QVERIFY(QFile::exists(orphanNew));
     QVERIFY(!QFile::exists(mediaDir_.filePath(stagedStorageKey)));
@@ -2165,6 +2169,111 @@ void IdentityRelationshipTests::deletionAndCleanup() {
     QCOMPARE(scalar(QByteArrayLiteral("SELECT (purged_at IS NOT NULL)::text FROM media WHERE id = $1::uuid"), {stagedMediaId.toUtf8()}), QStringLiteral("true"));
     QCOMPARE(scalar(QByteArrayLiteral("SELECT count(*)::text FROM media_purge_jobs WHERE media_id = $1::uuid AND reason = 'abandoned_upload' AND completed_at IS NOT NULL"), {stagedMediaId.toUtf8()}), QStringLiteral("1"));
     QFile::remove(orphanNew);
+}
+
+void IdentityRelationshipTests::postsAreDeletedAfterOneDay() {
+    QString error;
+    PgConnection connection = PgConnection::open(databaseUrl_, &error);
+    QVERIFY2(connection.isOpen(), qPrintable(error));
+    const auto count = [&](const QByteArray& sql, const QString& parameter) {
+        PgResult result = connection.execParams(sql, {parameter.toUtf8()});
+        return result.ok() && result.rows() == 1 ? result.value(0, 0).toInt() : -1;
+    };
+    const auto age = [&](const QString& id, const QByteArray& interval) {
+        return connection.execParams("UPDATE posts SET created_at = now() - $2::interval WHERE id = $1::uuid", {id.toUtf8(), interval}).ok();
+    };
+    const auto alice = bootstrapUser(QStringLiteral("expiry-alice"), QStringLiteral("Alice"));
+    const auto bob = bootstrapUser(QStringLiteral("expiry-bob"), QStringLiteral("Bob"));
+    QVERIFY(alice && bob && makeFriends(*alice, *bob));
+
+    const QByteArray png = makeImageBytes("png", 8, 6, Qt::blue);
+    const auto expired = sendMedia(alice->token, uuidForIndex(9001).toLatin1(), bob->id, QStringLiteral("Gone"), true, png, "image/png");
+    const auto retracted = sendMedia(alice->token, uuidForIndex(9002).toLatin1(), bob->id, QStringLiteral("Retracted"), true, png, "image/png");
+    const auto fresh = sendMedia(alice->token, uuidForIndex(9003).toLatin1(), bob->id, QStringLiteral("Still here"), true, png, "image/png");
+    QCOMPARE(expired.status, 201);
+    QCOMPARE(retracted.status, 201);
+    QCOMPARE(fresh.status, 201);
+    const auto idOf = [](const HttpResponse& response) { return response.json.value(QStringLiteral("id")).toString(); };
+    const auto time = [](const HttpResponse& response, const char* name) {
+        return QDateTime::fromString(response.json.value(QLatin1String(name)).toString(), Qt::ISODate);
+    };
+    QCOMPARE(time(fresh, "createdAt").secsTo(time(fresh, "expiresAt")), 24 * 60 * 60);
+    QCOMPARE(request("POST", QStringLiteral("/v1/posts/%1/retract").arg(idOf(retracted)), alice->token).status, 204);
+
+    PgResult keys = connection.execParams(
+        "SELECT m.id::text, m.storage_key, m.preview_storage_key FROM posts p JOIN media m ON m.id = p.media_id WHERE p.id = $1::uuid",
+        {idOf(expired).toUtf8()});
+    QVERIFY(keys.ok() && keys.rows() == 1);
+    const QString mediaId = keys.value(0, 0);
+    const QStringList files{mediaDir_.filePath(keys.value(0, 1)), mediaDir_.filePath(keys.value(0, 2))};
+
+    // Just inside the limit the post is still there; just past it nobody can reach it,
+    // even though cleanup has not run yet.
+    QVERIFY(age(idOf(expired), "23 hours 59 minutes"));
+    QCOMPARE(request("GET", QStringLiteral("/v1/posts/%1").arg(idOf(expired)), bob->token).status, 200);
+    QVERIFY(age(idOf(expired), "24 hours"));
+    QVERIFY(age(idOf(retracted), "24 hours"));
+    for (const TestUser* user : {&*alice, &*bob}) {
+        for (const char* suffix : {"", "/preview", "/media"}) {
+            QCOMPARE(request("GET", QStringLiteral("/v1/posts/%1%2").arg(idOf(expired), QLatin1String(suffix)), user->token).status, 404);
+        }
+    }
+    QCOMPARE(request("POST", QStringLiteral("/v1/posts/%1/hide").arg(idOf(expired)), bob->token).status, 404);
+    QCOMPARE(request("POST", QStringLiteral("/v1/posts/%1/retract").arg(idOf(expired)), alice->token).status, 404);
+    for (const auto& page : {request("GET", "/v1/posts/received", bob->token), request("GET", "/v1/posts/sent", alice->token)}) {
+        const QJsonArray items = page.json.value(QStringLiteral("items")).toArray();
+        QCOMPARE(items.size(), 1);
+        QCOMPARE(items.first().toObject().value(QStringLiteral("id")).toString(), idOf(fresh));
+        QVERIFY(items.first().toObject().contains(QStringLiteral("expiresAt")));
+    }
+
+    // Cleanup leaves no trace of the note, its picture or its metadata. A file that cannot be
+    // removed is retried, and does not keep the note text alive.
+    MediaStorage storage(mediaDir_.path());
+    QVERIFY(QFile::rename(files.at(1), files.at(1) + ".saved") && QDir().mkdir(files.at(1)));
+    CleanupSummary summary;
+    QVERIFY(!runCleanup(connection, storage, &summary, &error));
+    QCOMPARE(count("SELECT count(*) FROM posts WHERE id = $1::uuid", idOf(expired)), 0);
+    QVERIFY(QDir().rmdir(files.at(1)) && QFile::rename(files.at(1) + ".saved", files.at(1)));
+    QVERIFY2(runCleanup(connection, storage, &summary, &error), qPrintable(error));
+    QCOMPARE(count("SELECT count(*) FROM posts WHERE id = $1::uuid", idOf(retracted)), 0);
+    QCOMPARE(count("SELECT count(*) FROM media WHERE id = $1::uuid", mediaId), 0);
+    QVERIFY(!QFile::exists(files.at(0)) && !QFile::exists(files.at(1)));
+    QCOMPARE(count("SELECT count(*) FROM media m WHERE attached_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.media_id = m.id) AND $1 <> ''", mediaId), 0);
+
+    QCOMPARE(request("GET", QStringLiteral("/v1/posts/%1/media").arg(idOf(fresh)), bob->token).status, 200);
+    QCOMPARE(request("GET", "/v1/friends", alice->token).json.value(QStringLiteral("items")).toArray().size(), 1);
+}
+
+void IdentityRelationshipTests::cleanupContinuesPastStuckFiles() {
+    QString error;
+    PgConnection connection = PgConnection::open(databaseUrl_, &error);
+    QVERIFY2(connection.isOpen(), qPrintable(error));
+    const auto alice = bootstrapUser(QStringLiteral("stuck-alice"), QStringLiteral("Alice"));
+    const auto bob = bootstrapUser(QStringLiteral("stuck-bob"), QStringLiteral("Bob"));
+    QVERIFY(alice && bob && makeFriends(*alice, *bob));
+    const QByteArray png = makeImageBytes("png", 8, 6, Qt::blue);
+    for (int index = 0; index < 3; ++index) {
+        QCOMPARE(sendMedia(alice->token, uuidForIndex(index).toLatin1(), bob->id, {}, false, png, "image/png").status, 201);
+    }
+    const auto keys = connection.execParams(
+        "SELECT m.storage_key FROM posts p JOIN media m ON m.id = p.media_id WHERE p.sender_id = $1::uuid", {alice->id.toUtf8()});
+    QVERIFY(keys.ok() && keys.rows() == 3);
+    const QString stuck = mediaDir_.filePath(keys.value(0, 0));
+    QVERIFY(QFile::remove(stuck) && QDir().mkpath(stuck + "/inside"));
+    QVERIFY(connection.execParams("UPDATE posts SET created_at = now() - interval '2 days' WHERE sender_id = $1::uuid", {alice->id.toUtf8()}).ok());
+
+    MediaStorage storage(mediaDir_.path());
+    CleanupSummary summary;
+    QVERIFY(!runCleanup(connection, storage, &summary, &error));
+    QCOMPARE(summary.postsExpired, 3);
+    QCOMPARE(summary.jobsCompleted, 2);
+    QVERIFY(!QFile::exists(mediaDir_.filePath(keys.value(1, 0))) && !QFile::exists(mediaDir_.filePath(keys.value(2, 0))));
+
+    QVERIFY(QDir(stuck).removeRecursively());
+    CleanupSummary retry;
+    QVERIFY2(runCleanup(connection, storage, &retry, &error), qPrintable(error));
+    QCOMPARE(retry.jobsCompleted, 1);
 }
 
 void IdentityRelationshipTests::picturesAreStoredSmaller() {

@@ -37,10 +37,13 @@ int main(int argc, char** argv) {
 
     MediaStorage storage(mediaRoot);
     CleanupSummary summary;
-    if (!runCleanup(connection, storage, &summary, &error)) {
+    const bool orphans = application.arguments().contains(QStringLiteral("--orphans"));
+    if (!runCleanup(connection, storage, &summary, &error)
+        || (orphans && !removeOrphanFiles(connection, storage, &summary, &error))) {
         qCritical("Cleanup failed: %s", error.toUtf8().constData());
         return 1;
     }
-    qInfo("Cleanup completed: %d jobs, %d orphan files", summary.jobsCompleted, summary.orphanFilesRemoved);
+    qInfo("Cleanup completed: %d expired posts, %d purge jobs, %d orphan files",
+          summary.postsExpired, summary.jobsCompleted, summary.orphanFilesRemoved);
     return 0;
 }
