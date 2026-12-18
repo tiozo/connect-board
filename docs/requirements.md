@@ -1,13 +1,14 @@
 # Connect Board: basic requirements and status
 
-Status date: 2026-12-17, on Docker Desktop for Windows. "Verified by" names the automated test
+Status date: 2026-12-18, on Docker Desktop for Windows. "Verified by" names the automated test
 that exercises it: **UI** (real screens, fake server), **client** (app logic, fake server),
 **end-to-end** (two app clients, real server and database) or **server** (API tests).
 
 | ID | Requirement | Status | Verified by |
 |---|---|---|---|
-| F1 | Sign in | Partial: access token only, no login provider | UI, end-to-end, server |
-| F1 | Sign-out, or an expired session, clears private data and drafts | Done | UI, client |
+| F1 | Join with an invite code and a nickname; the device key is the login, with no email or password | Done; the key file on desktop is not encrypted | UI, client, end-to-end, server |
+| F1 | Sign in on launch, and renew an expired session unnoticed | Done | client, end-to-end |
+| F1 | Sign-out, or losing the account, clears private data and drafts | Done | UI, client |
 | F2 | Create, copy and cancel single-use 24-hour invite codes | Done (Copy button not tested) | end-to-end, server |
 | F2 | See who sent a code before accepting it | Done | UI, end-to-end |
 | F3 | Send a note, JPEG, PNG or animated GIF to one friend | Done | UI, end-to-end |
@@ -19,7 +20,8 @@ that exercises it: **UI** (real screens, fake server), **client** (app logic, fa
 | F5 | Hide a received post | Done | client, end-to-end |
 | F5 | Retract a sent post for both people | Done | UI, end-to-end |
 | F5 | Remove a friend; block and unblock | Done | client, end-to-end |
-| F6 | Delete the account and its posts | Done | client, end-to-end |
+| F6 | Delete the account, its posts, nickname and login key | Done | client, end-to-end, server |
+| F6 | Delete accounts nobody has signed in to for 90 days | Done | server |
 | F7 | A post exists for 24 hours, then is unreachable for both people and permanently deleted, pictures included. Backups never contain posts | Done | UI, client, server; backup checked by hand |
 | F8 | Photos are stored and sent at no more than 2048 px, with a 480 px preview | Done | client, end-to-end, server |
 | F9 | Each account can send up to 100 posts and 200 MiB of pictures in 24 hours | Done | server |
@@ -31,9 +33,8 @@ The app opens in a window through `dev/run.sh`. Nobody has clicked through it by
 
 ## Still open before a pilot
 
-- A real login provider, and protected storage for credentials on the device
-- Android build, plus touch and screen-reader checks on a phone
-- Rate limits for invites and general requests
+- Android build, with the device key in the Android Keystore, plus touch and screen-reader checks on a phone
+- Rate limits for joining, signing in, invites and general requests
 - Backups: remove old backups, fix the restore checksum path, and match the PostgreSQL client to the
   server. Version 17 tools restore the data into the version 16 server but report an error
 - Staging deployment, load test and recovery rehearsal
