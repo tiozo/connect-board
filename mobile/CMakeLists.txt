@@ -1,4 +1,12 @@
 find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Network Concurrent)
+if(ANDROID)
+    # Android has no OpenSSL of its own, so the app carries these.
+    set(CB_ANDROID_OPENSSL "" CACHE PATH "Folder with OpenSSL built for Android")
+    set(openssl_libraries "${CB_ANDROID_OPENSSL}/${ANDROID_ABI}")
+    set(OPENSSL_INCLUDE_DIR "${CB_ANDROID_OPENSSL}/include" CACHE PATH "")
+    set(OPENSSL_CRYPTO_LIBRARY "${openssl_libraries}/libcrypto_3.so" CACHE FILEPATH "")
+    set(OPENSSL_SSL_LIBRARY "${openssl_libraries}/libssl_3.so" CACHE FILEPATH "")
+endif()
 find_package(OpenSSL REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -14,6 +22,14 @@ qt_add_qml_module(connectboard
 
 set(CB_DEFAULT_SERVER "" CACHE STRING "Server address filled in on the join screen")
 target_compile_definitions(connectboard PRIVATE CB_DEFAULT_SERVER="${CB_DEFAULT_SERVER}")
+
+if(ANDROID)
+    set_target_properties(connectboard PROPERTIES
+        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android/package"
+        QT_ANDROID_VERSION_CODE 1
+        QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+        QT_ANDROID_EXTRA_LIBS "${OPENSSL_CRYPTO_LIBRARY};${OPENSSL_SSL_LIBRARY}")
+endif()
 
 if(BUILD_TESTING AND NOT ANDROID)
     find_package(Qt6 REQUIRED COMPONENTS Test)

@@ -13,6 +13,25 @@ case "${1:-}" in
         docker compose -f dev/compose.yaml up --build --detach --wait
         echo "Server: http://127.0.0.1:${CB_DEV_PORT:-8080}"
         ;;
+    phone)
+        # For a phone connected with adb. Its port 8080 leads to this computer, so the
+        # server stays closed to the rest of the network.
+        export CB_DEV_URL="http://127.0.0.1:${CB_DEV_PORT:-8080}"
+        docker compose -f dev/compose.yaml up --build --detach --wait
+        "${ADB:-adb}" reverse "tcp:${CB_DEV_PORT:-8080}" "tcp:${CB_DEV_PORT:-8080}"
+        docker compose -f dev/compose.yaml exec -T server connectboard-invite
+        ;;
+    apk)
+        # dev/.android keeps the test signing key, so a new build installs over the old one.
+        mkdir -p dev/.android
+        output="$DEV_DIR/.android"
+        if command -v cygpath >/dev/null 2>&1; then
+            output="$(cygpath -w "$output")"
+        fi
+        docker build -f mobile/android/Dockerfile -t connect-board-android:dev .
+        docker run --rm -v "$output:/out" connect-board-android:dev
+        echo "App: dev/.android/connect-board.apk"
+        ;;
     invite)
         docker compose -f dev/compose.yaml exec -T server connectboard-invite
         ;;
@@ -52,7 +71,7 @@ case "${1:-}" in
         done
         ;;
     *)
-        echo "usage: dev/run.sh server | invite | app <name> | stop | reset" >&2
+        echo "usage: dev/run.sh server | phone | invite | app <name> | apk | stop | reset" >&2
         exit 2
         ;;
 esac

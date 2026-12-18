@@ -29,6 +29,22 @@ bash dev/run.sh reset        # deletes all local accounts, posts and device keys
 
 Don't use these files for staging or production.
 
+## Run it on an Android phone
+
+Needs Android 9 or newer on a 64-bit phone, connected with Google's `adb`. Set `ADB` to its path if
+it isn't on the `PATH`, and `ANDROID_SERIAL` if `adb devices` lists more than one entry.
+
+```sh
+bash dev/run.sh apk          # builds dev/.android/connect-board.apk
+adb install -r dev/.android/connect-board.apk
+bash dev/run.sh phone        # starts the server for the phone and prints an invite link
+```
+
+- Building accepts the [Android SDK license](https://developer.android.com/studio/terms).
+- Keep `dev/.android/test.keystore`. Android only updates an app signed with the same key.
+- The phone reaches the server through `adb`, so run `phone` again after reconnecting.
+- These builds allow plain http and are for testing only.
+
 ## Tests
 
 ```sh
