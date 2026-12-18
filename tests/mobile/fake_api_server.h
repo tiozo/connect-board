@@ -16,6 +16,8 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <utility>
+
 // In-memory stand-in for the API, seen by one caller (Alice). It applies the same
 // sender/recipient rules as the real server so a client bug cannot pass unnoticed.
 class FakeApiServer : public QObject {
@@ -40,8 +42,13 @@ public:
     QList<Post> posts;
     bool friends = true;
     bool blocked = false;
-    bool tokenExpired = false;
+    // Whether the device that asks has an account. Joining sets it.
+    bool joined = false;
     bool accountDeleted = false;
+    // Answers this many joins or sign-ins as if the challenge had been used already.
+    int failNextLogins = 0;
+    int failNextChallengeStatus = 0;
+    QJsonObject lastLogin;
     // Publishes posts but closes the connection instead of answering. Qt resends a dropped
     // request by itself, so this stays on until the test turns it off.
     bool dropSendResponses = false;
@@ -75,6 +82,9 @@ public:
             posts.append({QStringLiteral("sent-%1").arg(index), true, QStringLiteral("My note %1").arg(index), pictures});
         }
     }
+
+    // The next request with the old token gets 401, as after 12 hours.
+    void expireSession() { token_.clear(); }
 
     Post* find(const QString& id)
     {
@@ -159,14 +169,17 @@ private:
         const QString request = method + QLatin1Char(' ') + path;
         requests.append(request);
 
-        if (tokenExpired || accountDeleted) {
+        if (path.startsWith(QStringLiteral("/v1/auth/")) && path != QStringLiteral("/v1/auth/sign-out")) {
+            login(socket, path.section(QLatin1Char('/'), 3), QJsonDocument::fromJson(body).object());
+        } else if (token_.isEmpty() || headers.value("authorization") != "Bearer " + token_) {
             fail(socket, 401, QStringLiteral("unauthorized"), QStringLiteral("Valid authentication is required."));
-        } else if (request == QStringLiteral("GET /v1/me")) {
-            QJsonObject me = account(true);
-            me.insert(QStringLiteral("email"), QStringLiteral("alice@example.com"));
-            send(socket, 200, me);
+        } else if (request == QStringLiteral("POST /v1/auth/sign-out")) {
+            token_.clear();
+            send(socket, 204);
         } else if (request == QStringLiteral("DELETE /v1/me")) {
             accountDeleted = true;
+            joined = false;
+            token_.clear();
             send(socket, 204);
         } else if (request == QStringLiteral("GET /v1/friends")) {
             QJsonArray items;
@@ -205,6 +218,37 @@ private:
         } else {
             fail(socket, 404, QStringLiteral("not_found"), QStringLiteral("Unexpected request."));
         }
+    }
+
+    void login(QTcpSocket* socket, const QString& action, const QJsonObject& body)
+    {
+        if (action == QStringLiteral("challenges")) {
+            if (failNextChallengeStatus != 0) {
+                fail(socket, std::exchange(failNextChallengeStatus, 0), QStringLiteral("internal_error"), QStringLiteral("Internal server error."));
+                return;
+            }
+            send(socket, 201, QJsonObject{{QStringLiteral("id"), QStringLiteral("cccccccc-cccc-4ccc-8ccc-cccccccccccc")}, {QStringLiteral("nonce"), QStringLiteral("bm9uY2U")}});
+            return;
+        }
+        lastLogin = body;
+        if (failNextLogins > 0) {
+            --failNextLogins;
+            fail(socket, 401, QStringLiteral("login_failed"), QStringLiteral("This device could not prove its identity. Try again."));
+            return;
+        }
+        if (action == QStringLiteral("join") && !joined) {
+            if (body.value(QStringLiteral("inviteCode")) != QStringLiteral("GOOD-CODE")) {
+                fail(socket, 410, QStringLiteral("invitation_unavailable"), QStringLiteral("This invitation is no longer available."));
+                return;
+            }
+            joined = true;
+        }
+        if (!joined) {
+            fail(socket, 401, QStringLiteral("not_joined"), QStringLiteral("This device has no account here."));
+            return;
+        }
+        token_ = "token-" + QByteArray::number(++logins_);
+        send(socket, 200, QJsonObject{{QStringLiteral("token"), QString::fromLatin1(token_)}, {QStringLiteral("account"), account(true)}});
     }
 
     void list(QTcpSocket* socket, bool sent, const QString& cursor)
@@ -295,6 +339,8 @@ private:
     }
 
     QTcpServer server_;
+    QByteArray token_;
+    int logins_ = 0;
     QHash<QTcpSocket*, QByteArray> buffers_;
     QHash<QString, QString> published_;
 };

@@ -3,6 +3,7 @@
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -15,9 +16,12 @@
 #include <QMimeDatabase>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSettings>
 #include <QUrl>
 #include <QUuid>
 #include <QtConcurrentRun>
+
+#include <utility>
 
 namespace {
 
@@ -26,35 +30,229 @@ constexpr int kMaxNoteLength = 2000;
 // The server stores pictures at this size, so sending more only costs the sender data.
 constexpr int kUploadEdge = 2048;
 
+const QString kServerSetting = QStringLiteral("server");
+const QString kSignedOutSetting = QStringLiteral("signedOut");
+
 }
 
-ApiClient::ApiClient(QObject* parent)
-    : QObject(parent) {}
+ApiClient::ApiClient(const QString& folder, QObject* parent)
+    : ApiClient(platformDeviceKey(folder), folder, parent) {}
 
-void ApiClient::signIn(const QString& baseUrl, const QString& token)
+ApiClient::ApiClient(std::unique_ptr<DeviceKey> key, const QString& folder, QObject* parent)
+    : QObject(parent)
+    , key_(std::move(key))
+    , settingsFile_(QDir(folder).filePath(QStringLiteral("connect-board.ini")))
 {
-    QString normalized = baseUrl.trimmed();
-    while (normalized.endsWith(QLatin1Char('/'))) {
-        normalized.chop(1);
-    }
-    const QString trimmedToken = token.trimmed();
-    if (!normalized.startsWith(QStringLiteral("http://")) && !normalized.startsWith(QStringLiteral("https://"))) {
-        setError(QStringLiteral("Enter a valid HTTP or HTTPS server URL."));
-        return;
-    }
-    if (trimmedToken.isEmpty()) {
-        setError(QStringLiteral("Enter an access token."));
-        return;
-    }
+    const QSettings settings(settingsFile_, QSettings::IniFormat);
+    baseUrl_ = settings.value(kServerSetting).toString();
+    joined_ = !baseUrl_.isEmpty() && key_->exists();
+}
 
-    clearSession();
+ApiClient::~ApiClient() = default;
+
+// The server does the same in LoginService::normalizedUrl. They must agree.
+QString ApiClient::normalizedUrl(const QString& url)
+{
+    const QUrl parsed(url.trimmed(), QUrl::StrictMode);
+    const QString scheme = parsed.scheme();
+    if (!parsed.isValid() || parsed.host().isEmpty() || (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))) {
+        return {};
+    }
+    const int port = parsed.port();
+    const bool standardPort = port == -1 || port == (scheme == QStringLiteral("https") ? 443 : 80);
+    QUrl origin;
+    origin.setScheme(scheme);
+    origin.setHost(parsed.host());
+    origin.setPort(standardPort ? -1 : port);
+    return origin.toString(QUrl::FullyEncoded);
+}
+
+void ApiClient::start()
+{
+    if (joined_ && !QSettings(settingsFile_, QSettings::IniFormat).value(kSignedOutSetting).toBool()) {
+        signIn(baseUrl_);
+    }
+}
+
+void ApiClient::join(const QString& baseUrl, const QString& inviteCode, const QString& nickname)
+{
+    const QString operation = QStringLiteral("join");
+    if (inviteCode.trimmed().isEmpty() || nickname.trimmed().isEmpty()) {
+        setError(QStringLiteral("Enter an invite code and a nickname."));
+        return;
+    }
+    if (!beginConnecting(operation, baseUrl)) {
+        return;
+    }
+    if (!key_->create()) {
+        setConnecting(false);
+        setError(QStringLiteral("The key for this device can't be saved or read."));
+        return;
+    }
+    const QJsonObject details{
+        {QStringLiteral("inviteCode"), inviteCode.trimmed()},
+        {QStringLiteral("displayName"), nickname.trimmed()}};
+    authenticate(operation, details, [this, operation](const ApiReply& reply) {
+        if (reply.status == 200 || reply.status == 201) {
+            sessionStarted(reply);
+        } else {
+            connectFailed(operation, reply);
+        }
+    });
+}
+
+void ApiClient::signIn(const QString& baseUrl)
+{
+    const QString operation = QStringLiteral("sign-in");
+    if (!beginConnecting(operation, baseUrl)) {
+        return;
+    }
+    authenticate(operation, {}, [this, operation](const ApiReply& reply) {
+        if (reply.status == 200) {
+            sessionStarted(reply);
+        } else {
+            connectFailed(operation, reply);
+        }
+    });
+}
+
+bool ApiClient::beginConnecting(const QString& operation, const QString& baseUrl)
+{
+    if (connecting_) {
+        return false;
+    }
+    const QString normalized = normalizedUrl(baseUrl);
+    if (normalized.isEmpty()) {
+        const QString message = QStringLiteral("Enter a valid HTTP or HTTPS server URL.");
+        setError(message);
+        emit errorOccurred(operation, QStringLiteral("invalid_server"), message);
+        return false;
+    }
+    // Set first: clearing the session makes the sign-in screen show the address again.
     baseUrl_ = normalized;
-    token_ = trimmedToken.toUtf8();
-    refreshAccount();
+    clearSession();
+    setConnecting(true);
+    return true;
+}
+
+void ApiClient::authenticate(const QString& action, const QJsonObject& details, const ReplyHandler& handler, bool retry)
+{
+    const ReplyHandler challenged = [this, action, details, handler, retry](const ApiReply& challenge) {
+        if (challenge.status != 201) {
+            handler(challenge);
+            return;
+        }
+        // Signing the server address stops another server from passing this proof on.
+        const QByteArray message = QByteArrayLiteral("connect-board ") + action.toUtf8() + '\n' + baseUrl_.toUtf8() + '\n'
+            + challenge.json.value(QStringLiteral("nonce")).toString().toUtf8();
+        const auto encoded = [](const QByteArray& bytes) {
+            return QString::fromLatin1(bytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+        };
+        QJsonObject body = details;
+        body.insert(QStringLiteral("method"), key_->method());
+        body.insert(QStringLiteral("challengeId"), challenge.json.value(QStringLiteral("id")));
+        body.insert(QStringLiteral("publicKey"), encoded(key_->publicKey()));
+        body.insert(QStringLiteral("proof"), encoded(key_->sign(message)));
+        // A resent request finds its challenge used up, so one new attempt is worthwhile.
+        const ReplyHandler answered = [this, action, details, handler, retry](const ApiReply& reply) {
+            if (retry && reply.json.value(QStringLiteral("code")).toString() == QStringLiteral("login_failed")) {
+                authenticate(action, details, handler, false);
+            } else {
+                handler(reply);
+            }
+        };
+        send({QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/") + action,
+              QJsonDocument(body).toJson(QJsonDocument::Compact), QByteArrayLiteral("application/json"), {}, answered, true});
+    };
+    send({QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/challenges"), {}, QByteArrayLiteral("application/json"), {}, challenged, true});
+}
+
+void ApiClient::sessionStarted(const ApiReply& reply)
+{
+    const QJsonObject account = reply.json.value(QStringLiteral("account")).toObject();
+    token_ = reply.json.value(QStringLiteral("token")).toString().toUtf8();
+    accountId_ = account.value(QStringLiteral("id")).toString();
+    displayName_ = account.value(QStringLiteral("displayName")).toString();
+    setJoined(true);
+    setConnecting(false);
+    setError(QString());
+    emit accountChanged();
+    loadFriends();
+    loadBlocks();
+    loadInvitations();
+}
+
+void ApiClient::connectFailed(const QString& operation, const ApiReply& reply)
+{
+    if (reply.json.value(QStringLiteral("code")).toString() == QStringLiteral("not_joined")) {
+        setJoined(false);
+    }
+    setConnecting(false);
+    reportError(operation, reply);
+}
+
+// Swaps an expired session for a new one without the person noticing.
+void ApiClient::renewSession()
+{
+    if (connecting_) {
+        return;
+    }
+    setConnecting(true);
+    authenticate(QStringLiteral("sign-in"), {}, [this](const ApiReply& reply) {
+        if (reply.status == 401) {
+            connectFailed(QStringLiteral("sign-in"), reply);
+            return;
+        }
+        setConnecting(false);
+        const QList<Request> waiting = std::exchange(waiting_, {});
+        if (reply.status == 200) {
+            token_ = reply.json.value(QStringLiteral("token")).toString().toUtf8();
+        }
+        const quint64 generation = generation_;
+        for (const Request& request : waiting) {
+            if (generation != generation_) {
+                return;
+            }
+            if (reply.status == 200) {
+                send(request);
+            } else {
+                request.handler(reply);
+            }
+        }
+    });
+}
+
+void ApiClient::setJoined(bool joined)
+{
+    joined_ = joined;
+    QSettings settings(settingsFile_, QSettings::IniFormat);
+    if (joined) {
+        settings.setValue(kServerSetting, baseUrl_);
+        settings.remove(kSignedOutSetting);
+    } else {
+        settings.clear();
+    }
+}
+
+void ApiClient::setConnecting(bool connecting)
+{
+    if (connecting_ != connecting) {
+        connecting_ = connecting;
+        emit connectingChanged();
+    }
 }
 
 void ApiClient::signOut()
 {
+    if (!token_.isEmpty()) {
+        // Nothing waits for the answer; an unreachable server ends the session within 12 hours.
+        QNetworkRequest request(QUrl(baseUrl_ + QStringLiteral("/v1/auth/sign-out")));
+        request.setRawHeader(QByteArrayLiteral("Authorization"), QByteArrayLiteral("Bearer ") + token_);
+        request.setRawHeader(QByteArrayLiteral("Content-Type"), QByteArrayLiteral("application/json"));
+        QNetworkReply* reply = network_.post(request, QByteArray());
+        connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+        QSettings(settingsFile_, QSettings::IniFormat).setValue(kSignedOutSetting, true);
+    }
     clearSession();
 }
 
@@ -62,10 +260,11 @@ void ApiClient::clearSession()
 {
     ++generation_;
     abortReplies();
+    waiting_.clear();
+    setConnecting(false);
     token_.clear();
     accountId_.clear();
     displayName_.clear();
-    email_.clear();
     friends_.clear();
     blocks_.clear();
     invitations_.clear();
@@ -98,40 +297,15 @@ void ApiClient::deleteAccount()
         QByteArrayLiteral("DELETE"),
         QStringLiteral("/v1/me"),
         {},
-        QStringLiteral("account-delete"),
         [this](const ApiReply& reply) {
             if (reply.status != 204) {
                 reportError(QStringLiteral("account-delete"), reply);
                 return;
             }
-            signOut();
+            key_->remove();
+            setJoined(false);
+            clearSession();
             emit accountDeleted();
-        });
-}
-
-void ApiClient::refreshAccount()
-{
-    if (token_.isEmpty()) {
-        return;
-    }
-    requestJson(
-        QByteArrayLiteral("GET"),
-        QStringLiteral("/v1/me"),
-        {},
-        QStringLiteral("account"),
-        [this](const ApiReply& reply) {
-            if (reply.status == 200) {
-                accountId_ = reply.json.value(QStringLiteral("id")).toString();
-                email_ = reply.json.value(QStringLiteral("email")).toString();
-                displayName_ = reply.json.value(QStringLiteral("displayName")).toString();
-                setError(QString());
-                emit accountChanged();
-                loadFriends();
-                loadBlocks();
-                loadInvitations();
-                return;
-            }
-            reportError(QStringLiteral("account"), reply);
         });
 }
 
@@ -144,7 +318,6 @@ void ApiClient::loadFriends()
         QByteArrayLiteral("GET"),
         QStringLiteral("/v1/friends"),
         {},
-        QStringLiteral("friends"),
         [this](const ApiReply& reply) {
             if (reply.status != 200) {
                 reportError(QStringLiteral("friends"), reply);
@@ -176,7 +349,6 @@ void ApiClient::loadBlocks()
         QByteArrayLiteral("GET"),
         QStringLiteral("/v1/blocks"),
         {},
-        QStringLiteral("blocks"),
         [this](const ApiReply& reply) {
             if (reply.status != 200) {
                 reportError(QStringLiteral("blocks"), reply);
@@ -204,7 +376,6 @@ void ApiClient::loadInvitations()
         QByteArrayLiteral("GET"),
         QStringLiteral("/v1/invitations"),
         {},
-        QStringLiteral("invitations"),
         [this](const ApiReply& reply) {
             if (reply.status != 200) {
                 reportError(QStringLiteral("invitations"), reply);
@@ -236,7 +407,6 @@ void ApiClient::createInvitation()
         QByteArrayLiteral("POST"),
         QStringLiteral("/v1/invitations"),
         {},
-        QStringLiteral("invitation-create"),
         [this](const ApiReply& reply) {
             if (reply.status != 201) {
                 reportError(QStringLiteral("invitation-create"), reply);
@@ -263,7 +433,6 @@ void ApiClient::cancelInvitation(const QString& invitationId)
         QByteArrayLiteral("DELETE"),
         QStringLiteral("/v1/invitations/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(invitationId))),
         {},
-        QStringLiteral("invitation-cancel"),
         [this, invitationId](const ApiReply& reply) {
             if (reply.status != 204) {
                 reportError(QStringLiteral("invitation-cancel"), reply);
@@ -288,7 +457,6 @@ void ApiClient::previewInvitation(const QString& code)
         QByteArrayLiteral("POST"),
         QStringLiteral("/v1/invitations/preview"),
         QJsonObject{{QStringLiteral("code"), code}},
-        QStringLiteral("invitation-preview"),
         [this, code](const ApiReply& reply) {
             if (reply.status != 200) {
                 emit invitationPreviewed(false, QString(), QString(), code);
@@ -313,7 +481,6 @@ void ApiClient::acceptInvitation(const QString& code)
         QByteArrayLiteral("POST"),
         QStringLiteral("/v1/invitations/accept"),
         QJsonObject{{QStringLiteral("code"), code}},
-        QStringLiteral("invitation-accept"),
         [this](const ApiReply& reply) {
             if (reply.status != 201) {
                 reportError(QStringLiteral("invitation-accept"), reply);
@@ -334,7 +501,6 @@ void ApiClient::removeFriend(const QString& accountId)
         QByteArrayLiteral("DELETE"),
         QStringLiteral("/v1/friendships/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(accountId))),
         {},
-        QStringLiteral("friend-remove"),
         [this, accountId](const ApiReply& reply) {
             if (reply.status != 204) {
                 reportError(QStringLiteral("friend-remove"), reply);
@@ -359,7 +525,6 @@ void ApiClient::blockAccount(const QString& accountId)
         QByteArrayLiteral("POST"),
         QStringLiteral("/v1/blocks"),
         QJsonObject{{QStringLiteral("accountId"), accountId}},
-        QStringLiteral("block"),
         [this, accountId](const ApiReply& reply) {
             if (reply.status != 204) {
                 reportError(QStringLiteral("block"), reply);
@@ -386,7 +551,6 @@ void ApiClient::unblockAccount(const QString& accountId)
         QByteArrayLiteral("DELETE"),
         QStringLiteral("/v1/blocks/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(accountId))),
         {},
-        QStringLiteral("unblock"),
         [this](const ApiReply& reply) {
             if (reply.status != 204) {
                 reportError(QStringLiteral("unblock"), reply);
@@ -410,7 +574,6 @@ void ApiClient::loadReceived(const QString& cursor)
         QByteArrayLiteral("GET"),
         path,
         {},
-        QStringLiteral("received"),
         [this](const ApiReply& reply) {
             if (reply.status != 200) {
                 reportError(QStringLiteral("received"), reply);
@@ -457,7 +620,6 @@ void ApiClient::loadSent(const QString& cursor)
         QByteArrayLiteral("GET"),
         path,
         {},
-        QStringLiteral("sent"),
         [this](const ApiReply& reply) {
             if (reply.status != 200) {
                 reportError(QStringLiteral("sent"), reply);
@@ -495,7 +657,6 @@ void ApiClient::fetchPost(const QString& postId)
         QByteArrayLiteral("GET"),
         QStringLiteral("/v1/posts/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(postId))),
         {},
-        QStringLiteral("post-detail"),
         [this, postId](const ApiReply& reply) {
             if (reply.status == 404) {
                 emit postUnavailable(postId);
@@ -541,7 +702,6 @@ void ApiClient::fetchPreview(const QString& postId)
         QByteArrayLiteral("GET"),
         QStringLiteral("/v1/posts/%1/preview").arg(QString::fromLatin1(QUrl::toPercentEncoding(postId))),
         {},
-        QStringLiteral("preview"),
         [this, postId](const ApiReply& reply) {
             if (reply.status != 200 || !reply.contentType.startsWith(QByteArrayLiteral("image/"))) {
                 if (reply.status != 404) {
@@ -570,7 +730,6 @@ void ApiClient::fetchMedia(const QString& postId)
         QByteArrayLiteral("GET"),
         QStringLiteral("/v1/posts/%1/media").arg(QString::fromLatin1(QUrl::toPercentEncoding(postId))),
         {},
-        QStringLiteral("media"),
         [this, postId](const ApiReply& reply) {
             if (reply.status != 200 || reply.contentType.isEmpty()) {
                 if (reply.status != 404) {
@@ -671,7 +830,7 @@ void ApiClient::uploadPost(const QString& recipientId, const QString& note, cons
     }
     body += QByteArrayLiteral("--") + boundary + QByteArrayLiteral("--\r\n");
 
-    QNetworkReply* reply = startRequest(
+    send({
         QByteArrayLiteral("POST"),
         QStringLiteral("/v1/posts"),
         body,
@@ -691,11 +850,7 @@ void ApiClient::uploadPost(const QString& recipientId, const QString& note, cons
             }
             setSendStatus(QStringLiteral("failed"));
             reportError(QStringLiteral("send"), response);
-        });
-    if (!reply) {
-        setSendStatus(QStringLiteral("failed"));
-        setError(QStringLiteral("Unable to start the send request."));
-    }
+        }});
 }
 
 void ApiClient::retrySend()
@@ -722,7 +877,6 @@ void ApiClient::hidePost(const QString& postId)
         QByteArrayLiteral("POST"),
         QStringLiteral("/v1/posts/%1/hide").arg(QString::fromLatin1(QUrl::toPercentEncoding(postId))),
         {},
-        QStringLiteral("hide"),
         [this, postId](const ApiReply& reply) {
             if (reply.status == 404) {
                 emit postUnavailable(postId);
@@ -745,7 +899,6 @@ void ApiClient::retractPost(const QString& postId)
         QByteArrayLiteral("POST"),
         QStringLiteral("/v1/posts/%1/retract").arg(QString::fromLatin1(QUrl::toPercentEncoding(postId))),
         {},
-        QStringLiteral("retract"),
         [this, postId](const ApiReply& reply) {
             if (reply.status == 404) {
                 emit postUnavailable(postId);
@@ -764,44 +917,32 @@ void ApiClient::clearError()
     setError(QString());
 }
 
-QNetworkReply* ApiClient::startRequest(
-    const QByteArray& method,
-    const QString& path,
-    const QByteArray& body,
-    const QByteArray& contentType,
-    const QByteArray& idempotencyKey,
-    const ReplyHandler& handler)
+void ApiClient::send(const Request& request)
 {
-    if (baseUrl_.isEmpty() || token_.isEmpty()) {
-        return nullptr;
+    QNetworkRequest message(QUrl(baseUrl_ + request.path));
+    if (!request.anonymous) {
+        message.setRawHeader(QByteArrayLiteral("Authorization"), QByteArrayLiteral("Bearer ") + token_);
     }
-    QNetworkRequest request(QUrl(baseUrl_ + path));
-    request.setRawHeader(QByteArrayLiteral("Authorization"), QByteArrayLiteral("Bearer ") + token_);
-    request.setRawHeader(QByteArrayLiteral("Accept"), QByteArrayLiteral("application/json"));
-    if (!contentType.isEmpty()) {
-        request.setRawHeader(QByteArrayLiteral("Content-Type"), contentType);
+    message.setRawHeader(QByteArrayLiteral("Accept"), QByteArrayLiteral("application/json"));
+    if (!request.contentType.isEmpty()) {
+        message.setRawHeader(QByteArrayLiteral("Content-Type"), request.contentType);
     }
-    if (!idempotencyKey.isEmpty()) {
-        request.setRawHeader(QByteArrayLiteral("Idempotency-Key"), idempotencyKey);
+    if (!request.idempotencyKey.isEmpty()) {
+        message.setRawHeader(QByteArrayLiteral("Idempotency-Key"), request.idempotencyKey);
     }
 
     QNetworkReply* reply = nullptr;
-    if (method == QByteArrayLiteral("GET")) {
-        reply = network_.get(request);
-    } else if (method == QByteArrayLiteral("DELETE")) {
-        reply = network_.deleteResource(request);
-    } else if (method == QByteArrayLiteral("POST")) {
-        reply = network_.post(request, body);
+    if (request.method == QByteArrayLiteral("GET")) {
+        reply = network_.get(message);
+    } else if (request.method == QByteArrayLiteral("DELETE")) {
+        reply = network_.deleteResource(message);
     } else {
-        reply = network_.sendCustomRequest(request, method, body);
-    }
-    if (!reply) {
-        return nullptr;
+        reply = network_.post(message, request.body);
     }
 
     replies_.insert(reply);
     const quint64 generation = generation_;
-    connect(reply, &QNetworkReply::finished, this, [this, reply, generation, handler]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation, request, usedToken = token_]() {
         replies_.remove(reply);
         ApiReply result;
         if (generation == generation_) {
@@ -822,18 +963,25 @@ QNetworkReply* ApiClient::startRequest(
         if (generation != generation_) {
             return;
         }
-        if (handler) {
-            handler(result);
+        if (result.status == 401 && !request.anonymous && !request.renewed) {
+            Request again = request;
+            again.renewed = true;
+            if (token_ != usedToken) {
+                send(again);
+                return;
+            }
+            waiting_.append(again);
+            renewSession();
+            return;
         }
+        request.handler(result);
     });
-    return reply;
 }
 
 void ApiClient::requestJson(
     const QByteArray& method,
     const QString& path,
     const QJsonObject& body,
-    const QString& operation,
     const ReplyHandler& handler)
 {
     if (baseUrl_.isEmpty() || token_.isEmpty()) {
@@ -842,7 +990,7 @@ void ApiClient::requestJson(
     const QByteArray data = body.isEmpty()
         ? QByteArray()
         : QJsonDocument(body).toJson(QJsonDocument::Compact);
-    QNetworkReply* reply = startRequest(
+    send({
         method,
         path,
         data,
@@ -850,21 +998,16 @@ void ApiClient::requestJson(
             ? QByteArrayLiteral("application/json")
             : QByteArray(),
         QByteArray(),
-        handler);
-    if (!reply) {
-        ApiReply failure;
-        reportError(operation, failure);
-    }
+        handler});
 }
 
 void ApiClient::reportError(const QString& operation, const ApiReply& reply)
 {
     if (reply.status == 401) {
-        const bool hadAccount = signedIn();
         clearSession();
-        const QString message = hadAccount
-            ? QStringLiteral("Your session expired. Sign in again.")
-            : QStringLiteral("Sign-in failed. Check the server and access token.");
+        const QString message = reply.json.value(QStringLiteral("code")).toString() == QStringLiteral("not_joined")
+            ? QStringLiteral("This device no longer has an account here. Join again with a new invite code.")
+            : QStringLiteral("Sign-in failed. Check the server address and try again.");
         setError(message);
         emit errorOccurred(operation, QStringLiteral("unauthorized"), message);
         return;

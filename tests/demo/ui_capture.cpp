@@ -332,13 +332,13 @@ private:
         const QByteArray method = requestLine.at(0);
         const QString path = QUrl(QString::fromUtf8(requestLine.at(1))).path();
 
-        if (method == QByteArrayLiteral("GET") && path == QStringLiteral("/v1/me")) {
-            QJsonObject account;
-            account.insert(QStringLiteral("id"), kAliceId);
-            account.insert(QStringLiteral("email"), QStringLiteral("alice@example.com"));
-            account.insert(QStringLiteral("displayName"), QStringLiteral("Alice"));
-            account.insert(QStringLiteral("createdAt"), QStringLiteral("2026-12-01T08:00:00Z"));
-            send(socket, 200, QJsonDocument(account).toJson(QJsonDocument::Compact));
+        if (path == QStringLiteral("/v1/auth/challenges")) {
+            send(socket, 201, QByteArrayLiteral("{\"id\":\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"nonce\":\"bm9uY2U\"}"));
+        } else if (path == QStringLiteral("/v1/auth/join")) {
+            const QJsonObject session{
+                {QStringLiteral("token"), QStringLiteral("demo-token")},
+                {QStringLiteral("account"), accountSummary(kAliceId, QStringLiteral("Alice"))}};
+            send(socket, 201, QJsonDocument(session).toJson(QJsonDocument::Compact));
         } else if (method == QByteArrayLiteral("GET") && path == QStringLiteral("/v1/friends")) {
             QJsonArray items;
             const QList<QPair<QString, QString>> friends = {
@@ -586,12 +586,24 @@ int captureDemo(QObject* root, ApiClient* api, BoardModel* board, BoardModel* se
         return 1;
     }
 
+    if (!clickButton(window, QStringLiteral("accountButton"))) {
+        qWarning() << "capture: could not open the join screen";
+        return 1;
+    }
+    window->findChild<QQuickItem*>(QStringLiteral("server"))->setProperty("text", QStringLiteral("https://board.example"));
+    window->findChild<QQuickItem*>(QStringLiteral("joinCode"))->setProperty("text", QStringLiteral("DEMO-7K2P"));
+    window->findChild<QQuickItem*>(QStringLiteral("nickname"))->setProperty("text", QStringLiteral("Alice"));
+    pump(200);
+    if (!saveScreenshot(window, outputDir, QStringLiteral("10-join.png"))) {
+        return 1;
+    }
+
     DemoApiServer server;
     if (!server.listen()) {
         qWarning() << "capture: demo server failed to listen";
         return 1;
     }
-    api->signIn(server.url(), QStringLiteral("demo-token"));
+    api->join(server.url(), QStringLiteral("DEMO-7K2P"), QStringLiteral("Alice"));
     if (!waitFor([api, board]() {
             return api->signedIn() && board->posts().size() == 6 && !board->loading();
         }, 8000)) {

@@ -20,4 +20,4 @@ See `docs/requirements.md` for which requirement each covers.
 
 ## Open gates
 
-Physical/emulated Android build and two-device end-to-end verification, device-protected credential storage, and provider sign-out integration remain device/environment gates documented in the plan.
+Physical/emulated Android build and two-device end-to-end verification, and device-protected key storage remain device/environment gates documented in the plan.

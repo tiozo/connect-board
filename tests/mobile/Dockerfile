@@ -8,14 +8,16 @@ RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /
     qml6-module-qtquick-controls qml6-module-qtquick-templates \
     qml6-module-qtquick-dialogs qml6-module-qtquick-layouts qml6-module-qt-labs-folderlistmodel \
     && rm -rf /var/lib/apt/lists/*
+# Its own step, so adding a package does not download Qt again.
+RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt .
 COPY mobile mobile
 
-# The real app with development sign-in, shown through X11 by dev/run.sh.
+# The real app, shown through X11 by dev/run.sh.
 FROM toolchain AS dev-app
 ENV QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software LANG=C.UTF-8
-RUN cmake -S . -B /build -GNinja -DCB_DEV_LOGIN=ON && cmake --build /build -j4
+RUN cmake -S . -B /build -GNinja -DCB_DEFAULT_SERVER=http://server:8080 && cmake --build /build -j4
 CMD ["/build/mobile/connectboard"]
 
 FROM toolchain AS test

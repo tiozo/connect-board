@@ -5,6 +5,7 @@ ApplicationWindow {
     id: root
     required property QtObject board
     required property QtObject sentBoard
+    property string defaultServer: ""
     readonly property QtObject api: board.api
     readonly property QtObject feed: screen === "sent" ? sentBoard : board
     readonly property bool viewing: feed.selected >= 0
@@ -29,6 +30,9 @@ ApplicationWindow {
         }
         screen = target
     }
+
+    // A device that joined before signs in by itself, so it starts there and not on the samples.
+    Component.onCompleted: if (api.joined) screen = "account"
 
     // The Android back button arrives as a close request.
     onClosing: close => {
@@ -69,7 +73,7 @@ ApplicationWindow {
             subheading: root.board.signedIn ? "POSTS FROM FRIENDS" : "SAMPLE POSTS"
             emptyText: root.board.signedIn
                 ? "No posts yet. Add a friend, or send the first note yourself."
-                : "Sign in to see your posts."
+                : "Join to see posts from your friends."
             actions: [
                 AppButton {
                     objectName: "refreshBoard"
@@ -82,7 +86,7 @@ ApplicationWindow {
                     objectName: "accountButton"
                     visible: !root.board.signedIn
                     primary: true
-                    text: "Sign in"
+                    text: root.api.joined ? "Sign in" : "Join"
                     onClicked: root.go("account")
                 }
             ]
@@ -120,6 +124,7 @@ ApplicationWindow {
             visible: root.screen === "account"
             api: root.api
             confirm: confirmDialog
+            defaultServer: root.defaultServer
             onCloseRequested: root.go("board")
         }
     }

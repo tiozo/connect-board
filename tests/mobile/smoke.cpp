@@ -106,11 +106,17 @@ private slots:
         QVERIFY(click("accountButton"));
         QCOMPARE(screen(), QStringLiteral("account"));
         item("server")->setProperty("text", server.url());
-        item("token")->setProperty("text", QStringLiteral("test-token"));
-        QVERIFY(click("signIn"));
+        QVERIFY(!item("connect")->isEnabled() && !shown("useCode"));
+        item("joinCode")->setProperty("text", QStringLiteral("BAD"));
+        item("nickname")->setProperty("text", QStringLiteral("Alice"));
+        QVERIFY(click("connect"));
+        QTRY_VERIFY(item("accountError")->property("text").toString().contains(QStringLiteral("no longer available")));
+        QCOMPARE(item("nickname")->property("text").toString(), QStringLiteral("Alice"));
+        item("joinCode")->setProperty("text", QStringLiteral("GOOD-CODE"));
+        QVERIFY(click("connect"));
         QTRY_COMPARE(item("grid")->property("count").toInt(), 24);
         QCOMPARE(screen(), QStringLiteral("board"));
-        QVERIFY(item("token")->property("text").toString().isEmpty());
+        QVERIFY(item("joinCode")->property("text").toString().isEmpty());
 
         for (const char *name : {"sent", "compose", "friends", "account"}) {
             QVERIFY(click((QByteArray("nav-") + name).constData()));
@@ -238,13 +244,29 @@ private slots:
         item("note")->setProperty("text", QStringLiteral("Private draft"));
     }
 
-    void expiredSessionReturnsToSignIn()
+    void signOutAndBackIn()
     {
-        server.tokenExpired = true;
+        QVERIFY(click("nav-account"));
+        QVERIFY(click("signOut"));
+        QTRY_COMPARE(screen(), QStringLiteral("account"));
+        QVERIFY(!shown("nav-board") && !shown("joinCode") && !shown("nickname"));
+        QVERIFY(item("note")->property("text").toString().isEmpty());
+        QVERIFY(click("useCode"));
+        QVERIFY(shown("joinCode"));
+        QVERIFY(click("useCode"));
+        QVERIFY(click("connect"));
+        QTRY_COMPARE(screen(), QStringLiteral("board"));
+    }
+
+    void forgottenDeviceReturnsToJoin()
+    {
+        item("note")->setProperty("text", QStringLiteral("Private draft"));
+        server.expireSession();
+        server.joined = false;
         board->refresh();
         QTRY_COMPARE(screen(), QStringLiteral("account"));
-        QVERIFY(shown("signIn") && !shown("nav-board"));
-        QTRY_VERIFY(item("accountError")->property("text").toString().contains(QStringLiteral("expired")));
+        QVERIFY(shown("connect") && shown("joinCode") && !shown("nav-board"));
+        QTRY_VERIFY(item("accountError")->property("text").toString().contains(QStringLiteral("no longer has an account")));
         QVERIFY(item("note")->property("text").toString().isEmpty());
     }
 };

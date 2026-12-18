@@ -13,13 +13,14 @@ class TwoAccountsTest : public QObject {
     Q_OBJECT
 
     struct Person {
-        ApiClient api;
+        QTemporaryDir folder;
+        ApiClient api{folder.path()};
         BoardModel board{&api};
         BoardModel sent{&api, BoardModel::Feed::Sent};
 
-        bool signIn(const char* tokenVariable)
+        bool join(const QString& code, const QString& nickname)
         {
-            api.signIn(qEnvironmentVariable("CB_E2E_URL"), qEnvironmentVariable(tokenVariable));
+            api.join(qEnvironmentVariable("CB_E2E_URL"), code, nickname);
             return QTest::qWaitFor([this]() { return api.signedIn() && settled(); }, 10000);
         }
         bool settled() const { return !board.loading() && !sent.loading(); }
@@ -71,13 +72,44 @@ class TwoAccountsTest : public QObject {
     }
 
 private slots:
-    void signIn()
+    void joinWithServerCode()
     {
         QVERIFY(files.isValid());
-        QVERIFY2(alice.signIn("CB_E2E_ALICE"), qPrintable(alice.api.lastError()));
-        QVERIFY2(bob.signIn("CB_E2E_BOB"), qPrintable(bob.api.lastError()));
+        QVERIFY2(alice.join(qEnvironmentVariable("CB_E2E_CODE"), QStringLiteral("Alice")), qPrintable(alice.api.lastError()));
         QCOMPARE(alice.api.displayName(), QStringLiteral("Alice"));
         QCOMPARE(alice.board.count(), 0);
+        QVERIFY(!bob.join(qEnvironmentVariable("CB_E2E_CODE"), QStringLiteral("Bob")));
+        QVERIFY(bob.api.lastError().contains(QStringLiteral("no longer available")));
+    }
+
+    void joinWithFriendsCode()
+    {
+        QSignalSpy created(&alice.api, &ApiClient::invitationCreated);
+        alice.api.createInvitation();
+        QTRY_COMPARE(created.size(), 1);
+        QVERIFY2(bob.join(created.first().first().toString(), QStringLiteral("Bob")), qPrintable(bob.api.lastError()));
+        QTRY_COMPARE(bob.api.friends().size(), 1);
+        QCOMPARE(bob.api.friends().first().toMap().value(QStringLiteral("displayName")).toString(), QStringLiteral("Alice"));
+        alice.api.loadFriends();
+        QTRY_COMPARE(alice.api.friends().size(), 1);
+        alice.api.loadInvitations();
+        QTRY_VERIFY(alice.api.invitations().isEmpty());
+    }
+
+    void signOutAndBackIn()
+    {
+        const QString id = alice.api.accountId();
+        alice.api.signOut();
+        QVERIFY(!alice.api.signedIn() && alice.api.joined());
+        alice.api.signIn(alice.api.baseUrl());
+        QTRY_VERIFY2(alice.api.signedIn(), qPrintable(alice.api.lastError()));
+        QCOMPARE(alice.api.accountId(), id);
+        QTRY_COMPARE(alice.api.friends().size(), 1);
+
+        ApiClient relaunched(alice.folder.path());
+        relaunched.start();
+        QTRY_VERIFY2(relaunched.signedIn(), qPrintable(relaunched.lastError()));
+        QCOMPARE(relaunched.accountId(), id);
     }
 
     void cancelInvitation()
@@ -87,8 +119,6 @@ private slots:
         alice.api.cancelInvitation(alice.api.invitations().first().toMap().value(QStringLiteral("id")).toString());
         QTRY_VERIFY(alice.api.invitations().isEmpty());
     }
-
-    void invitePreviewAccept() { QVERIFY(connectFriends()); }
 
     void exchangeAllContentTypes()
     {
@@ -216,8 +246,10 @@ private slots:
         QVERIFY(bob.refresh());
         QCOMPARE(bob.board.count() + bob.sent.count(), 0);
 
-        alice.api.signIn(qEnvironmentVariable("CB_E2E_URL"), qEnvironmentVariable("CB_E2E_ALICE"));
-        QTRY_VERIFY(alice.api.lastError().contains(QStringLiteral("Sign-in failed")));
+        // The key is gone from the device, so signing in is no longer possible.
+        QVERIFY(!alice.api.joined());
+        alice.api.signIn(qEnvironmentVariable("CB_E2E_URL"));
+        QTRY_VERIFY(!alice.api.lastError().isEmpty());
         QVERIFY(!alice.api.signedIn());
     }
 };

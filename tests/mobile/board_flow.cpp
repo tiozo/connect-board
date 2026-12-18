@@ -14,7 +14,8 @@ class BoardFlowTest : public QObject {
 
     struct Client {
         FakeApiServer server;
-        ApiClient api;
+        QTemporaryDir folder;
+        ApiClient api{folder.path()};
         BoardModel board{&api};
         BoardModel sent{&api, BoardModel::Feed::Sent};
 
@@ -23,7 +24,11 @@ class BoardFlowTest : public QObject {
             if (!server.listen()) {
                 return false;
             }
-            api.signIn(server.url(), QStringLiteral("test-token"));
+            api.join(server.url(), QStringLiteral("GOOD-CODE"), QStringLiteral("Alice"));
+            return settled();
+        }
+        bool settled()
+        {
             return QTest::qWaitFor([this]() {
                 return api.signedIn() && !board.loading() && !sent.loading() && api.friends().size() == (server.friends ? 1 : 0);
             });
@@ -335,16 +340,107 @@ private slots:
         QCOMPARE(client.server.posts.size(), 1);
     }
 
-    void expiredSessionSignsOut()
+    void joinSavesTheLogin()
+    {
+        Client client;
+        QVERIFY(client.server.listen());
+        client.api.join(QStringLiteral("board.example"), QStringLiteral("GOOD-CODE"), QStringLiteral("Alice"));
+        QVERIFY(client.api.lastError().contains(QStringLiteral("server URL")));
+        client.api.join(client.server.url() + QLatin1Char('/'), QStringLiteral("BAD"), QStringLiteral("Alice"));
+        QVERIFY(client.api.connecting());
+        QTRY_VERIFY(client.api.lastError().contains(QStringLiteral("no longer available")));
+        QVERIFY(!client.api.joined() && !client.api.signedIn() && !client.api.connecting());
+
+        // A challenge that was used up on the way is replaced without bothering anyone.
+        client.server.failNextLogins = 1;
+        client.api.join(client.server.url(), QStringLiteral(" GOOD-CODE "), QStringLiteral(" Alice "));
+        QVERIFY(client.settled());
+        QVERIFY(client.api.joined());
+        QCOMPARE(client.api.displayName(), QStringLiteral("Alice"));
+        QCOMPARE(client.server.lastLogin.value(QStringLiteral("displayName")).toString(), QStringLiteral("Alice"));
+        const QJsonValue key = client.server.lastLogin.value(QStringLiteral("publicKey"));
+        QVERIFY(!key.toString().isEmpty());
+
+        // Only this user can read the key, and the session token is never written down.
+        const QFileInfo keyFile(client.folder.filePath(QStringLiteral("device.key")));
+        QCOMPARE(keyFile.permissions() & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther), QFile::Permissions());
+        for (const QFileInfo& info : QDir(client.folder.path()).entryInfoList(QDir::Files)) {
+            QFile file(info.filePath());
+            QVERIFY(file.open(QIODevice::ReadOnly) && !file.readAll().contains("token-"));
+        }
+
+        // The next launch signs in with the same key and no code.
+        ApiClient relaunched(client.folder.path());
+        QVERIFY(relaunched.joined());
+        relaunched.start();
+        QTRY_VERIFY(relaunched.signedIn());
+        QCOMPARE(client.server.lastLogin.value(QStringLiteral("publicKey")), key);
+        QVERIFY(!client.server.lastLogin.contains(QStringLiteral("inviteCode")));
+
+        // After signing out, a launch waits to be asked.
+        relaunched.signOut();
+        QTRY_VERIFY(client.server.requests.contains(QStringLiteral("POST /v1/auth/sign-out")));
+        ApiClient signedOut(client.folder.path());
+        signedOut.start();
+        QVERIFY(signedOut.joined() && !signedOut.connecting());
+        signedOut.signIn(signedOut.baseUrl());
+        QTRY_VERIFY(signedOut.signedIn());
+        ApiClient again(client.folder.path());
+        again.start();
+        QVERIFY(again.connecting());
+    }
+
+    void expiredSessionRenewsItself()
+    {
+        Client client;
+        client.server.seed(2, 2);
+        QVERIFY(client.signIn());
+        client.server.expireSession();
+        client.server.requests.clear();
+        client.board.refresh();
+        client.sent.refresh();
+        client.api.sendPost(FakeApiServer::bobId(), QStringLiteral("Kept"), QString());
+        QTRY_COMPARE(client.api.sendStatus(), QStringLiteral("success"));
+        QVERIFY(client.settled());
+        QVERIFY(client.api.signedIn() && client.api.lastError().isEmpty());
+        QCOMPARE(client.board.count(), 2);
+        QTRY_COMPARE(client.sent.count(), 3);
+        // Several requests met the expired session together, and one sign-in served them all.
+        QCOMPARE(client.server.requests.count(QStringLiteral("POST /v1/auth/sign-in")), 1);
+
+        // A server that is briefly unwell doesn't sign anyone out.
+        client.server.expireSession();
+        client.server.failNextChallengeStatus = 500;
+        client.board.refresh();
+        QTRY_VERIFY(!client.board.loading());
+        QVERIFY(client.api.signedIn() && !client.api.lastError().isEmpty());
+        QCOMPARE(client.board.count(), 2);
+        client.board.refresh();
+        QVERIFY(client.settled());
+        QVERIFY(client.api.signedIn());
+    }
+
+    void forgottenDeviceSignsOut()
     {
         Client client;
         client.server.seed(2, 0);
         QVERIFY(client.signIn());
-        client.server.tokenExpired = true;
+        client.server.expireSession();
+        client.server.joined = false;
         client.board.refresh();
         QTRY_VERIFY(!client.api.signedIn());
         QCOMPARE(client.board.count(), 0);
-        QVERIFY(client.api.lastError().contains(QStringLiteral("expired")));
+        QVERIFY(!client.api.joined() && !client.api.connecting());
+        QVERIFY(client.api.lastError().contains(QStringLiteral("no longer has an account")));
+        QVERIFY(!ApiClient(client.folder.path()).joined());
+    }
+
+    void serverAddress()
+    {
+        QCOMPARE(ApiClient::normalizedUrl(QStringLiteral(" HTTPS://Board.Test:443/ ")), QStringLiteral("https://board.test"));
+        QCOMPARE(ApiClient::normalizedUrl(QStringLiteral("http://127.0.0.1:8080/")), QStringLiteral("http://127.0.0.1:8080"));
+        QVERIFY(ApiClient::normalizedUrl(QStringLiteral("board.test")).isEmpty());
+        QVERIFY(ApiClient::normalizedUrl(QStringLiteral("ftp://board.test")).isEmpty());
     }
 
     void deleteAccountClearsEverything()
@@ -355,7 +451,8 @@ private slots:
         QSignalSpy deleted(&client.api, &ApiClient::accountDeleted);
         client.api.deleteAccount();
         QTRY_COMPARE(deleted.size(), 1);
-        QVERIFY(client.server.accountDeleted && !client.api.signedIn());
+        QVERIFY(client.server.accountDeleted && !client.api.signedIn() && !client.api.joined());
+        QVERIFY(!QFile::exists(client.folder.filePath(QStringLiteral("device.key"))));
         QCOMPARE(client.board.count() + client.sent.count(), 0);
     }
 };

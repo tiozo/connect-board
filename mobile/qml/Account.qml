@@ -5,21 +5,31 @@ Item {
     id: root
     required property QtObject api
     required property QtObject confirm
+    property string defaultServer: ""
     property string notice: ""
+    // A device that joined one server can still join another with a code from there.
+    property bool usingCode: false
+    readonly property bool joining: !api.joined || usingCode
     signal closeRequested()
 
     function submit() {
         notice = ""
-        api.signIn(serverField.text, tokenField.text)
-        tokenField.clear()
+        if (joining)
+            api.join(serverField.text, codeField.text, nicknameField.text)
+        else
+            api.signIn(serverField.text)
     }
 
     Connections {
         target: root.api
         function onAccountDeleted() { root.notice = "Your account was deleted." }
         function onAccountChanged() {
-            if (root.api.signedIn)
-                root.notice = ""
+            if (!root.api.signedIn)
+                return
+            root.notice = ""
+            root.usingCode = false
+            codeField.clear()
+            nicknameField.clear()
         }
     }
 
@@ -36,7 +46,7 @@ Item {
             spacing: 14
 
             Text {
-                text: root.api.signedIn ? "Account" : "Sign in"
+                text: root.api.signedIn ? "Account" : root.joining ? "Join" : "Welcome back"
                 color: "#233c37"
                 font { pixelSize: 32; bold: true }
             }
@@ -68,26 +78,46 @@ Item {
                     id: serverField
                     objectName: "server"
                     width: parent.width
-                    text: root.api.baseUrl.length > 0 ? root.api.baseUrl : "http://127.0.0.1:8080"
+                    text: root.api.baseUrl !== "" ? root.api.baseUrl : root.defaultServer
                     inputMethodHints: Qt.ImhUrlCharactersOnly
                     Accessible.name: "Server address"
                 }
-                Text { text: "Access token"; color: "#516962" }
+                Text { visible: root.joining; text: "Invite code"; color: "#516962" }
                 AppField {
-                    id: tokenField
-                    objectName: "token"
+                    id: codeField
+                    objectName: "joinCode"
+                    visible: root.joining
                     width: parent.width
-                    echoMode: TextInput.Password
-                    Accessible.name: "Access token"
-                    onAccepted: root.submit()
+                    inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhPreferUppercase
+                    Accessible.name: "Invite code"
+                }
+                Text { visible: root.joining; text: "Nickname"; color: "#516962" }
+                AppField {
+                    id: nicknameField
+                    objectName: "nickname"
+                    visible: root.joining
+                    width: parent.width
+                    maximumLength: 40
+                    Accessible.name: "Nickname"
+                    onAccepted: if (connect.enabled) root.submit()
+                }
+                Text {
+                    width: parent.width
+                    text: root.joining
+                        ? "Your friends see this nickname. This device becomes your login: there is no password, and if you lose it you join again with a new code."
+                        : "This device is your login, so there is nothing else to enter."
+                    color: "#516962"
+                    wrapMode: Text.Wrap
                 }
                 Row {
                     spacing: 10
                     AppButton {
-                        objectName: "signIn"
+                        id: connect
+                        objectName: "connect"
                         primary: true
-                        enabled: tokenField.text.trim() !== ""
-                        text: "Sign in"
+                        enabled: !root.api.connecting && serverField.text.trim() !== ""
+                            && (!root.joining || (codeField.text.trim() !== "" && nicknameField.text.trim() !== ""))
+                        text: root.api.connecting ? "Connecting…" : root.joining ? "Join" : "Sign in"
                         onClicked: root.submit()
                     }
                     AppButton {
@@ -96,6 +126,12 @@ Item {
                         Accessible.name: "Back to board"
                         onClicked: root.closeRequested()
                     }
+                }
+                AppButton {
+                    objectName: "useCode"
+                    visible: root.api.joined && !root.api.connecting
+                    text: root.usingCode ? "Sign in with this device" : "Use an invite code"
+                    onClicked: root.usingCode = !root.usingCode
                 }
             }
 
@@ -121,13 +157,6 @@ Item {
                             font { pixelSize: 20; bold: true }
                             elide: Text.ElideRight
                         }
-                        Text {
-                            width: parent.width
-                            text: root.api.email
-                            textFormat: Text.PlainText
-                            color: "#516962"
-                            elide: Text.ElideRight
-                        }
                     }
                 }
                 AppButton {
@@ -139,7 +168,7 @@ Item {
                 Rectangle { width: parent.width; height: 1; color: "#d9d4c6" }
                 Text {
                     width: parent.width
-                    text: "Deleting your account removes every post you sent or received, for both people."
+                    text: "Deleting your account removes every post you sent or received, for both people. Your nickname and this device's login are erased too."
                     color: "#516962"
                     wrapMode: Text.Wrap
                 }

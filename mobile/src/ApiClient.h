@@ -1,7 +1,10 @@
 #pragma once
 
+#include "DeviceKey.h"
+
 #include <QByteArray>
 #include <QJsonObject>
+#include <QList>
 #include <QMap>
 #include <QNetworkAccessManager>
 #include <QObject>
@@ -11,6 +14,7 @@
 #include <QVariantMap>
 
 #include <functional>
+#include <memory>
 
 class QNetworkReply;
 class QNetworkRequest;
@@ -21,7 +25,9 @@ class ApiClient : public QObject {
     Q_PROPERTY(bool signedIn READ signedIn NOTIFY accountChanged)
     Q_PROPERTY(QString accountId READ accountId NOTIFY accountChanged)
     Q_PROPERTY(QString displayName READ displayName NOTIFY accountChanged)
-    Q_PROPERTY(QString email READ email NOTIFY accountChanged)
+    // This device has an account on baseUrl, whether or not it is signed in now.
+    Q_PROPERTY(bool joined READ joined NOTIFY accountChanged)
+    Q_PROPERTY(bool connecting READ connecting NOTIFY connectingChanged)
     Q_PROPERTY(QVariantList friends READ friends NOTIFY friendsChanged)
     Q_PROPERTY(QVariantList blocks READ blocks NOTIFY blocksChanged)
     Q_PROPERTY(QVariantList invitations READ invitations NOTIFY invitationsChanged)
@@ -29,23 +35,32 @@ class ApiClient : public QObject {
     Q_PROPERTY(QString sendStatus READ sendStatus NOTIFY sendStatusChanged)
 
 public:
-    explicit ApiClient(QObject* parent = nullptr);
+    // The folder holds the device key and the server address. It must be private to the app.
+    explicit ApiClient(const QString& folder, QObject* parent = nullptr);
+    ApiClient(std::unique_ptr<DeviceKey> key, const QString& folder, QObject* parent = nullptr);
+    ~ApiClient() override;
 
     QString baseUrl() const { return baseUrl_; }
     bool signedIn() const { return !token_.isEmpty() && !accountId_.isEmpty(); }
     QString accountId() const { return accountId_; }
     QString displayName() const { return displayName_; }
-    QString email() const { return email_; }
+    bool joined() const { return joined_; }
+    bool connecting() const { return connecting_; }
     QVariantList friends() const { return friends_; }
     QVariantList blocks() const { return blocks_; }
     QVariantList invitations() const { return invitations_; }
     QString lastError() const { return lastError_; }
     QString sendStatus() const { return sendStatus_; }
 
-    Q_INVOKABLE void signIn(const QString& baseUrl, const QString& token);
+    // Scheme, host and port, as the server writes its own address. Empty when unusable.
+    static QString normalizedUrl(const QString& url);
+    // Signs in on launch, unless this device never joined or was signed out.
+    void start();
+    Q_INVOKABLE void join(const QString& baseUrl, const QString& inviteCode, const QString& nickname);
+    Q_INVOKABLE void signIn(const QString& baseUrl);
+    // Clears private data but keeps the device key, so signing in again needs no code.
     Q_INVOKABLE void signOut();
     Q_INVOKABLE void deleteAccount();
-    Q_INVOKABLE void refreshAccount();
     Q_INVOKABLE void loadFriends();
     Q_INVOKABLE void loadBlocks();
     Q_INVOKABLE void loadInvitations();
@@ -76,6 +91,7 @@ public:
 
 signals:
     void accountChanged();
+    void connectingChanged();
     void accountDeleted();
     void friendsChanged();
     void blocksChanged();
@@ -108,6 +124,17 @@ private:
         QString networkError;
     };
     using ReplyHandler = std::function<void(const ApiReply&)>;
+    struct Request {
+        QByteArray method;
+        QString path;
+        QByteArray body;
+        QByteArray contentType;
+        QByteArray idempotencyKey;
+        ReplyHandler handler;
+        // Joining and signing in carry no session token.
+        bool anonymous = false;
+        bool renewed = false;
+    };
     struct Attachment {
         QByteArray bytes;
         QString name;
@@ -115,18 +142,11 @@ private:
         QString error;
     };
 
-    QNetworkReply* startRequest(
-        const QByteArray& method,
-        const QString& path,
-        const QByteArray& body,
-        const QByteArray& contentType,
-        const QByteArray& idempotencyKey,
-        const ReplyHandler& handler);
+    void send(const Request& request);
     void requestJson(
         const QByteArray& method,
         const QString& path,
         const QJsonObject& body,
-        const QString& operation,
         const ReplyHandler& handler);
     void reportError(const QString& operation, const ApiReply& reply);
     void setError(const QString& message);
@@ -134,6 +154,14 @@ private:
     void abortReplies();
     void clearSession();
     void clearPendingSend();
+    bool beginConnecting(const QString& operation, const QString& baseUrl);
+    void setConnecting(bool connecting);
+    // Proves the device key to the server, then passes on the answer to the action.
+    void authenticate(const QString& action, const QJsonObject& details, const ReplyHandler& handler, bool retry = true);
+    void sessionStarted(const ApiReply& reply);
+    void connectFailed(const QString& operation, const ApiReply& reply);
+    void renewSession();
+    void setJoined(bool joined);
     static QVariantMap mediaMap(const QJsonValue& mediaValue);
     static QString formatTime(const QString& iso);
     static void insertExpiry(QVariantMap& post, const QJsonObject& source);
@@ -142,14 +170,19 @@ private:
     static Attachment shrunk(Attachment attachment);
     void uploadPost(const QString& recipientId, const QString& note, const Attachment& attachment);
 
+    std::unique_ptr<DeviceKey> key_;
+    QString settingsFile_;
     QNetworkAccessManager network_;
+    // Requests that met an expired session and wait for a new one.
+    QList<Request> waiting_;
+    bool joined_ = false;
+    bool connecting_ = false;
     QSet<QNetworkReply*> replies_;
     quint64 generation_ = 0;
     QString baseUrl_;
     QByteArray token_;
     QString accountId_;
     QString displayName_;
-    QString email_;
     QVariantList friends_;
     QVariantList blocks_;
     QVariantList invitations_;
