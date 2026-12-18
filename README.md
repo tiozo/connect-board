@@ -84,7 +84,14 @@ code, and the app's Java libraries were not scanned.
 
 ## Next steps
 
-1. Android Keystore for the device key, and invite links that open the app
-2. Home server with https
-3. App download on the welcome page, then invite the first friend
-4. Try an iPhone build
+1. Home server setup
+   - Decide: operating system, public address, disk encryption and what to back up
+   - Limited database login, tamper-proof backups, deleting old backups and invitations
+   - Database updates that can run twice safely, and a health check
+   - Compose file for the home server, tried on the PC first
+   - Prepare the machine, turn on https, and measure the speed with real photos
+2. Test the Qt 6.12.1 build on a phone
+3. Android Keystore for the device key, and invite links that open the app
+4. Release build: own signing key, no plain http, download on the welcome page
+5. Invite the first friend
+6. Try an iPhone build
