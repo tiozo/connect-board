@@ -1,15 +1,25 @@
-FROM debian:trixie-slim AS toolchain
-RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates \
-    && sed -i 's|http://mirrors.aliyun.com/debian|https://mirrors.cloud.tencent.com/debian|g' /etc/apt/sources.list.d/debian.sources \
-    && rm -rf /var/lib/apt/lists/* && apt-get update && apt-get install -y --no-install-recommends \
-    g++ cmake ninja-build qt6-base-dev qt6-declarative-dev fonts-dejavu-core \
-    qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtqml-workerscript \
-    qml6-module-qtquick-controls qml6-module-qtquick-templates \
-    qml6-module-qtquick-dialogs qml6-module-qtquick-layouts qml6-module-qt-labs-folderlistmodel \
+# These steps are the same in deploy/, tests/integration/server/ and tests/mobile/, so Docker
+# downloads Qt once. Debian's own Qt lacks several security fixes: see README.md.
+FROM debian:trixie-slim AS qt
+COPY tools/aqt-requirements.txt /tmp/
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3-venv \
+    && python3 -m venv /tmp/aqt && /tmp/aqt/bin/pip install -q --require-hashes -r /tmp/aqt-requirements.txt \
+    && /tmp/aqt/bin/aqt install-qt linux desktop 6.12.1 linux_gcc_64 -m qthttpserver qtwebsockets -O /opt/qt \
     && rm -rf /var/lib/apt/lists/*
-# Its own step, so adding a package does not download Qt again.
-RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev && rm -rf /var/lib/apt/lists/*
+
+FROM debian:trixie-slim AS toolchain
+RUN apt-get update && apt-get install -y --no-install-recommends \
+       ca-certificates g++ cmake ninja-build libpq-dev libssl-dev libgl-dev libegl-dev \
+       libglib2.0-0t64 libegl1 libgl1 libx11-6 libxkbcommon0 libfreetype6 libfontconfig1 libdbus-1-3 \
+       libgssapi-krb5-2 libbrotli1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=qt /opt/qt /opt/qt
+ENV CMAKE_PREFIX_PATH=/opt/qt/6.12.1/gcc_64
+# Fonts, and what dev/run.sh app needs to open a window.
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
+       libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+       libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 libxkbcommon-x11-0 \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt .
 COPY mobile mobile

@@ -18,7 +18,7 @@ docker run --rm -d --name "$PG_CONTAINER" \
     --network-alias postgres \
     -e POSTGRES_PASSWORD=test \
     -e POSTGRES_DB=connect_board_test \
-    postgres:16-alpine >/dev/null
+    postgres:17-alpine >/dev/null
 
 for _ in $(seq 1 30); do
     if docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U postgres -d connect_board_test >/dev/null 2>&1; then

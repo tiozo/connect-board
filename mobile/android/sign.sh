@@ -2,7 +2,7 @@
 # Signs the app with the key in /out, creating a test key on first use.
 # Android only updates an app when the new version is signed with the same key.
 set -euo pipefail
-tools="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+tools="$ANDROID_SDK_ROOT/build-tools/36.0.0"
 key=/out/test.keystore
 if [ ! -f "$key" ]; then
     keytool -genkeypair -keystore "$key" -storepass connect-board-test -alias test \

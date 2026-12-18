@@ -7,6 +7,7 @@
 
 #include <QFuture>
 #include <QHttpHeaders>
+#include <QHttpServerConfiguration>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -286,6 +287,12 @@ bool Api::validate(QString* error) const {
 }
 
 bool Api::registerRoutes(QHttpServer& server) {
+    // Refuses oversized requests before holding them in memory. A picture may be 10 MiB, and the
+    // rest of the form needs a little room.
+    QHttpServerConfiguration configuration = server.configuration();
+    configuration.setMaximumBodySize(11 * 1024 * 1024);
+    server.setConfiguration(configuration);
+
     bool ok = true;
 
     ok = server.route(

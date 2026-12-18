@@ -1,6 +1,6 @@
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui HttpServer Network Concurrent)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui HttpServer Network Concurrent)
 find_package(PostgreSQL REQUIRED)
 find_package(OpenSSL REQUIRED)
 

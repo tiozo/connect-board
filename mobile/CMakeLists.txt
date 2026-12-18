@@ -26,7 +26,9 @@ target_compile_definitions(connectboard PRIVATE CB_DEFAULT_SERVER="${CB_DEFAULT_
 if(ANDROID)
     set_target_properties(connectboard PROPERTIES
         QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android/package"
-        QT_ANDROID_VERSION_CODE 1
+        # From 35 on, Android draws the app under the status bar, which the screens do not handle yet.
+        QT_ANDROID_TARGET_SDK_VERSION 34
+        QT_ANDROID_VERSION_CODE 2
         QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
         QT_ANDROID_EXTRA_LIBS "${OPENSSL_CRYPTO_LIBRARY};${OPENSSL_SSL_LIBRARY}")
 endif()

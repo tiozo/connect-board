@@ -39,11 +39,11 @@ assert_sql() {
     echo "ok: $label"
 }
 
-echo "Starting disposable PostgreSQL 16 instance"
+echo "Starting disposable PostgreSQL 17 instance"
 docker run --rm -d --name "$CONTAINER" \
     -e POSTGRES_PASSWORD=test \
     -e POSTGRES_DB=postgres \
-    postgres:16-alpine >/dev/null
+    postgres:17-alpine >/dev/null
 
 for _ in $(seq 1 30); do
     if docker exec "$CONTAINER" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then

@@ -14,53 +14,72 @@ RUN curl -fsSLo /tmp/tools.zip https://dl.google.com/android/repository/commandl
     && mv /opt/android/cmdline-tools/cmdline-tools /opt/android/cmdline-tools/latest && rm /tmp/tools.zip
 RUN yes | /opt/android/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android --licenses >/dev/null \
     && /opt/android/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android --install \
-       "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+       "platform-tools" "platforms;android-36" "build-tools;36.0.0" >/dev/null
 
 FROM base AS ndk
-RUN curl -fsSLo /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r26b-linux.zip \
-    && echo "fdf33d9f6c1b3f16e5459d53a82c7d2201edbcc4  /tmp/ndk.zip" | sha1sum -c \
+RUN curl -fsSLo /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r30-linux.zip \
+    && echo "5107f898313790e449e87eee2183d9a20602dee9  /tmp/ndk.zip" | sha1sum -c \
     && mkdir -p /opt/android/ndk && unzip -q /tmp/ndk.zip -d /opt/android/ndk \
-    && mv /opt/android/ndk/android-ndk-r26b /opt/android/ndk/26.1.10909125 && rm /tmp/ndk.zip
+    && mv /opt/android/ndk/android-ndk-r30 /opt/android/ndk/30.0.16248370 && rm /tmp/ndk.zip
 
 # The version matches the desktop build.
 FROM base AS aqt
-RUN python3 -m venv /tmp/aqt && /tmp/aqt/bin/pip install -q aqtinstall==3.3.0
+COPY tools/aqt-requirements.txt /tmp/
+RUN python3 -m venv /tmp/aqt && /tmp/aqt/bin/pip install -q --require-hashes -r /tmp/aqt-requirements.txt
 
 FROM aqt AS qt-host
-RUN /tmp/aqt/bin/aqt install-qt linux desktop 6.8.2 linux_gcc_64 -O /opt/qt
+RUN /tmp/aqt/bin/aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O /opt/qt
 
 FROM aqt AS qt-android
-RUN /tmp/aqt/bin/aqt install-qt all_os android 6.8.2 android_arm64_v8a -O /opt/qt
+RUN /tmp/aqt/bin/aqt install-qt all_os android 6.12.1 android_arm64_v8a -O /opt/qt
 
 FROM base AS downloads
-RUN curl -fsSLo /opt/gradle-8.10-bin.zip https://mirrors.cloud.tencent.com/gradle/gradle-8.10-bin.zip \
-    && echo "5b9c5eb3f9fc2c94abaea57d90bd78747ca117ddbbf96c859d3741181a12bf2a  /opt/gradle-8.10-bin.zip" | sha256sum -c
-# OpenSSL built for Android, as the Qt documentation recommends.
-RUN curl -fsSLo /tmp/openssl.zip https://codeload.github.com/KDAB/android_openssl/zip/b71f1470962019bd89534a2919f5925f93bc5779 \
-    && unzip -q /tmp/openssl.zip -d /tmp && mkdir -p /opt/openssl \
-    && mv /tmp/android_openssl-*/ssl_3 /opt/openssl/ && rm -r /tmp/openssl.zip /tmp/android_openssl-*
+RUN curl -fsSLo /opt/gradle-9.5.1-bin.zip https://mirrors.cloud.tencent.com/gradle/gradle-9.5.1-bin.zip \
+    && echo "bafc141b619ad6350fd975fc903156dd5c151998cc8b058e8c1044ab5f7b031f  /opt/gradle-9.5.1-bin.zip" | sha256sum -c
+
+# Qt loads these two libraries by name, so they end in _3.so.
+FROM ndk AS openssl
+RUN apt-get update && apt-get install -y --no-install-recommends make patchelf perl && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSLo /tmp/openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz \
+    && echo "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  /tmp/openssl.tar.gz" | sha256sum -c \
+    && mkdir /tmp/openssl && tar -xzf /tmp/openssl.tar.gz -C /tmp/openssl --strip-components=1
+RUN cd /tmp/openssl && export ANDROID_NDK_ROOT=/opt/android/ndk/30.0.16248370 \
+    && export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" \
+    && ./Configure android-arm64 -D__ANDROID_API__=28 -Wl,-z,max-page-size=16384 shared no-apps no-docs no-tests \
+    && make -s -j6 build_libs && mkdir -p /opt/openssl/arm64-v8a \
+    && for name in crypto ssl; do \
+           llvm-strip --strip-unneeded -o /opt/openssl/arm64-v8a/lib${name}_3.so lib$name.so \
+           && patchelf --page-size 16384 --set-soname lib${name}_3.so /opt/openssl/arm64-v8a/lib${name}_3.so || exit 1; \
+       done \
+    && patchelf --page-size 16384 --replace-needed libcrypto.so libcrypto_3.so /opt/openssl/arm64-v8a/libssl_3.so \
+    && cp -r include /opt/openssl/ && llvm-readelf -d /opt/openssl/arm64-v8a/libssl_3.so | grep -E "SONAME|NEEDED"
 
 FROM base AS toolchain
 COPY --from=sdk /opt/android /opt/android
 COPY --from=ndk /opt/android/ndk /opt/android/ndk
 COPY --from=qt-host /opt/qt /opt/qt
 COPY --from=qt-android /opt/qt /opt/qt
-COPY --from=downloads /opt/gradle-8.10-bin.zip /opt/
-COPY --from=downloads /opt/openssl /opt/openssl
-ENV ANDROID_SDK_ROOT=/opt/android ANDROID_NDK_ROOT=/opt/android/ndk/26.1.10909125 LANG=C.UTF-8
+COPY --from=downloads /opt/gradle-9.5.1-bin.zip /opt/
+COPY --from=openssl /opt/openssl /opt/openssl
+ENV ANDROID_SDK_ROOT=/opt/android ANDROID_NDK_ROOT=/opt/android/ndk/30.0.16248370 LANG=C.UTF-8
 
 # Gradle comes from the copy above instead of its slow download site.
-RUN sed -i 's|^distributionUrl=.*|distributionUrl=file\\:///opt/gradle-8.10-bin.zip|' \
-        /opt/qt/6.8.2/android_arm64_v8a/src/3rdparty/gradle/gradle/wrapper/gradle-wrapper.properties
+RUN sed -i 's|^distributionUrl=.*|distributionUrl=file\\:///opt/gradle-9.5.1-bin.zip|' \
+        /opt/qt/6.12.1/android_arm64_v8a/src/3rdparty/gradle/gradle/wrapper/gradle-wrapper.properties \
+    # The app never shows SVG pictures and ships no debugger, so it leaves those plugins out.
+    # Compressed libraries keep the download small.
+    && sed -i 's|^\( *\)useLegacyPackaging.*|\1useLegacyPackaging = true\n\1excludes += ["**/*qmltooling*", "**/*qsvg*"]|' \
+        /opt/qt/6.12.1/android_arm64_v8a/src/android/templates/build.gradle \
+    && grep -q qmltooling /opt/qt/6.12.1/android_arm64_v8a/src/android/templates/build.gradle
 
 FROM toolchain AS build
 COPY CMakeLists.txt /src/
 COPY mobile /src/mobile
 RUN --mount=type=cache,target=/root/.gradle \
     cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_TOOLCHAIN_FILE=/opt/qt/6.8.2/android_arm64_v8a/lib/cmake/Qt6/qt.toolchain.cmake \
-        -DQT_HOST_PATH=/opt/qt/6.8.2/gcc_64 \
-        -DCB_ANDROID_OPENSSL=/opt/openssl/ssl_3 \
+        -DCMAKE_TOOLCHAIN_FILE=/opt/qt/6.12.1/android_arm64_v8a/lib/cmake/Qt6/qt.toolchain.cmake \
+        -DQT_HOST_PATH=/opt/qt/6.12.1/gcc_64 \
+        -DCB_ANDROID_OPENSSL=/opt/openssl \
     && cmake --build /build --target apk \
     && mkdir /app \
     && cp /build/mobile/android-build/build/outputs/apk/release/*-unsigned.apk /app/unsigned.apk

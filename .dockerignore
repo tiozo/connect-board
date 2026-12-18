@@ -1,0 +1,7 @@
+# Keys and local files never need to reach a build.
+.git
+.vscode
+build
+dev/.android
+dev/.keys
+dev/attachments

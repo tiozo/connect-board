@@ -98,7 +98,7 @@ Restore into a fresh PostgreSQL instance:
 
 ```sh
 kubectl -n connect-board run postgres-restore --rm -it --restart=Never \
-  --image=postgres:16-alpine --env='POSTGRES_PASSWORD=<restore-password>' -- \
+  --image=postgres:17-alpine --env='POSTGRES_PASSWORD=<restore-password>' -- \
   psql --version
 # Copy the encrypted dump + .sha256 sidecar and the backup key into a restore pod or local tools container, then:
 CB_DATABASE_URL='postgresql://connectboard:<restore-password>@<fresh-pg-host>:5432/connect_board' \

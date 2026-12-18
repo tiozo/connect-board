@@ -1,8 +1,8 @@
 # Server integration checks (Steps 4-7)
 
-Implementation: Qt 6.8 HTTP server (`Qt6::HttpServer`) with QtGui image processing, libpq/PostgreSQL, and OpenSSL device key verification.
-Verified database: PostgreSQL 16.15 on x86_64-pc-linux-musl (Alpine 15.2.0), via `postgres:16-alpine`.
-Verification date: 2026-12-17.
+Implementation: Qt 6.12 HTTP server (`Qt6::HttpServer`) with QtGui image processing, libpq/PostgreSQL, and OpenSSL device key verification.
+Verified database: PostgreSQL 17.12, via `postgres:17-alpine`.
+Verification date: 2026-12-18.
 
 ## Reproduce
 

@@ -29,7 +29,8 @@ case "${1:-}" in
             output="$(cygpath -w "$output")"
         fi
         docker build -f mobile/android/Dockerfile -t connect-board-android:dev .
-        docker run --rm -v "$output:/out" connect-board-android:dev
+        # No network, because the signing key is in there.
+        docker run --rm --network none -v "$output:/out" connect-board-android:dev
         echo "App: dev/.android/connect-board.apk"
         ;;
     invite)

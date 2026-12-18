@@ -27,6 +27,7 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
@@ -199,6 +200,7 @@ private slots:
     void welcomePageOpens();
     void requestLimitsCount();
     void requestLimitsOverHttp();
+    void oversizedRequestsAreRefusedEarly();
     void clientAddress_data();
     void clientAddress();
     void serverAddress_data();
@@ -820,6 +822,17 @@ void IdentityRelationshipTests::requestLimitsCount() {
         thread.join();
     }
     QCOMPARE(passed.load(), 50);
+}
+
+// Only announces the body, so an answer shows the server did not wait to read it.
+void IdentityRelationshipTests::oversizedRequestsAreRefusedEarly() {
+    QTcpSocket socket;
+    socket.connectToHost(QHostAddress::LocalHost, port_);
+    QTRY_COMPARE(socket.state(), QAbstractSocket::ConnectedState);
+    socket.write("POST /v1/posts HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: 52428800\r\n\r\n");
+    QByteArray answer;
+    QTRY_VERIFY_WITH_TIMEOUT((answer += socket.readAll()).contains("\r\n"), 5000);
+    QVERIFY2(answer.startsWith("HTTP/1.1 413"), answer.constData());
 }
 
 void IdentityRelationshipTests::requestLimitsOverHttp() {
