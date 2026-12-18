@@ -39,6 +39,41 @@ docker exec -i "$PG_CONTAINER" psql -U postgres -d connect_board_test -v ON_ERRO
     docker build -f tests/integration/server/Dockerfile -t connect-board-server-test .
 )
 
-docker run --rm --network "$NETWORK" \
-    -e CB_DATABASE_URL="postgresql://postgres:test@postgres:5432/connect_board_test" \
-    connect-board-server-test
+# The test functions are dealt out to several runs at once. Each run has its own database, so one
+# cannot see another's data.
+SHARDS="${SHARDS:-6}"
+PROGRAM=/build/server/connectboard_server_tests
+mapfile -t FUNCTIONS < <(docker run --rm --entrypoint "//build/server/connectboard_server_tests" connect-board-server-test -functions 2>&1 | tr -d '\r' | sed -n 's/()$//p')
+if [ "${#FUNCTIONS[@]}" -eq 0 ]; then
+    echo "FAIL: no server tests found" >&2
+    exit 1
+fi
+
+LOGS="$(mktemp -d)"
+PIDS=()
+for shard in $(seq 0 $((SHARDS - 1))); do
+    picked=()
+    for index in "${!FUNCTIONS[@]}"; do
+        if [ $((index % SHARDS)) -eq "$shard" ]; then
+            picked+=("${FUNCTIONS[$index]}")
+        fi
+    done
+    [ "${#picked[@]}" -gt 0 ] || continue
+    docker exec "$PG_CONTAINER" createdb -U postgres -T connect_board_test "shard_$shard"
+    MSYS_NO_PATHCONV=1 docker run --rm --network "$NETWORK" \
+        -e CB_DATABASE_URL="postgresql://postgres:test@postgres:5432/shard_$shard" \
+        connect-board-server-test timeout 120 "$PROGRAM" "${picked[@]}" > "$LOGS/$shard.log" 2>&1 &
+    PIDS+=("$!")
+done
+
+failed=0
+for pid in "${PIDS[@]}"; do
+    wait "$pid" || failed=1
+done
+cat "$LOGS"/*.log
+rm -r "$LOGS"
+if [ "$failed" -ne 0 ]; then
+    echo "FAIL: server tests" >&2
+    exit 1
+fi
+echo "All ${#FUNCTIONS[@]} server test functions passed"
