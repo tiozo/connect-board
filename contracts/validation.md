@@ -100,13 +100,10 @@ Other reviewed contract constraints:
   oversized, unsupported, and invalid media. `Idempotency-Key` is sender-scoped; an
   identical replay returns the original post with `200` and `Idempotency-Replayed: true`,
   while changed content under the same key returns `409 idempotency_conflict`.
-- **Caller identity:** every operation uses bearer authentication and derives the caller
-  from the verified provider token; no request body or path supplies a sender/actor ID.
-  `GET /v1/me` bootstraps the single account mapping per `(issuer, subject)` and requires
-  a verified email; sign-out is described as provider sign-out plus local private-data
-  clearing, with no API refresh session stored. `DELETE /v1/me` revokes API access
-  immediately and schedules media purge within 24 hours; `401` covers deleted-account
-  tokens.
+- **Caller identity:** every operation except requesting a challenge, joining and signing in
+  uses a session token; no request body or path supplies a sender/actor ID. Joining and
+  signing in prove a device key by signing a single-use challenge. `DELETE /v1/me` revokes
+  access immediately and schedules media purge within 24 hours; `401` covers deleted accounts.
 - **Lists and pagination:** received and sent pages default to 24 previews (maximum 50),
   ordered by `(createdAt DESC, id DESC)`, with opaque cursors bound to the list; invalid
   or cross-list cursors return `400 invalid_cursor`. Hidden-by-recipient posts remain in

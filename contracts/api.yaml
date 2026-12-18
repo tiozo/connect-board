@@ -7,17 +7,27 @@ info:
     and animated GIFs). A post is visible only to its sender and its recipient.
 
     ## Authentication and caller identity
-    - Sign-in is delegated to the configured managed OpenID Connect provider. Clients send
-      the provider's short-lived access token as `Authorization: Bearer <JWT>`.
-    - The service verifies signature, issuer, audience, expiry, and a verified email claim
-      (`email_verified` is true). Unverified identities are rejected with `401`.
-    - The provider identity `(issuer, subject)` maps to exactly one account. The first
-      authenticated request creates the mapping through `GET /v1/me`.
-    - The caller is always derived from the verified token. Request bodies and query
-      parameters never supply a sender or actor identifier.
-    - Sign-out ends the provider session, clears local private data and cached media, and
-      discards tokens. The API stores no browser or refresh session to revoke. Account
-      deletion (`DELETE /v1/me`) immediately revokes API access for that account.
+    - The device is the login. The app creates a P-256 key pair and the private key never
+      leaves the device. The service stores a nickname and the public key, and no email,
+      phone number, or password. Each account has one device.
+    - To join or sign in, the app requests a challenge, signs it, and sends the proof. With
+      `device_key`, the proof is a DER ECDSA signature with SHA-256 over these three lines
+      joined by a single newline: `connect-board join` or `connect-board sign-in`, the
+      server address, and the `nonce` exactly as received.
+    - The server address is scheme, host, and any nonstandard port in lowercase, without a
+      trailing slash, such as `https://api.connect-board.example`. Signing it stops another
+      server from reusing a proof.
+    - A challenge works once and expires after 2 minutes.
+    - Joining needs an invite code and creates the account. A friend's code also creates the
+      friendship. A code made on the server lets the first person join.
+    - Joining or signing in returns a session token, sent as `Authorization: Bearer <token>`.
+      It lasts 12 hours; the app then signs a new challenge. Only its hash is stored.
+    - The caller is always derived from the session. Request bodies and query parameters
+      never supply a sender or actor identifier.
+    - Signing out ends the session and clears private data on the device, but keeps the
+      device key. Account deletion (`DELETE /v1/me`) revokes access immediately and erases
+      the nickname and public key. Accounts nobody has signed in to for 90 days are deleted
+      the same way. There is no account recovery.
 
     ## Access and lifecycle
     - Received lists and received post resources are available only to the post's
@@ -79,8 +89,10 @@ servers:
 security:
   - bearerAuth: []
 tags:
+  - name: Login
+    description: Joining, signing in, and signing out with a device key.
   - name: Account
-    description: Current account identity mapping and account deletion.
+    description: The current account and its deletion.
   - name: Invitations
     description: Single-use invitations to establish a mutual friendship.
   - name: Friendships
@@ -90,15 +102,122 @@ tags:
   - name: Posts
     description: Sending, listing, reading, previewing, hiding, and retracting private posts and media.
 paths:
+  /v1/auth/challenges:
+    post:
+      tags:
+        - Login
+      summary: Request a challenge to sign
+      operationId: createLoginChallenge
+      security: []
+      responses:
+        '201':
+          description: A single-use challenge.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginChallenge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /v1/auth/join:
+    post:
+      tags:
+        - Login
+      summary: Join with an invite code
+      description: |
+        Creates the account, uses the invitation, and adds the friendship, or does none of
+        them. A device that already has an account is signed in and the code stays unused.
+      operationId: join
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRequest'
+      responses:
+        '201':
+          description: Joined and signed in.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/SessionNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '200':
+          description: This device had already joined and is now signed in.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/SessionNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/LoginFailed'
+        '410':
+          $ref: '#/components/responses/InvitationUnavailable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /v1/auth/sign-in:
+    post:
+      tags:
+        - Login
+      summary: Sign in with a device that has joined
+      operationId: signIn
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignInRequest'
+      responses:
+        '200':
+          description: Signed in.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/SessionNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/LoginFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /v1/auth/sign-out:
+    post:
+      tags:
+        - Login
+      summary: End the current session
+      operationId: signOut
+      responses:
+        '204':
+          description: The session has ended.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /v1/me:
     get:
       tags:
         - Account
-      summary: Get or bootstrap the current account
+      summary: Get the current account
       description: |
-        Returns the account mapped to the verified provider identity. Creates the account
-        mapping on the first authenticated use. Email and display name come from the
-        verified provider identity; no request fields identify the caller.
+        Returns the account of the current session.
       operationId: getCurrentAccount
       responses:
         '200':
@@ -109,10 +228,9 @@ paths:
                 $ref: '#/components/schemas/Account'
               examples:
                 current:
-                  summary: Verified account
+                  summary: Signed-in account
                   value:
                     id: '11111111-1111-4111-8111-111111111111'
-                    email: alice@example.com
                     displayName: Alice
                     createdAt: '2026-12-17T03:10:00Z'
         '401':
@@ -130,8 +248,8 @@ paths:
         removing all posts sent or received by the account from both participants' views.
         Invitations are canceled and friendships end. Live media is scheduled for purge
         within 24 hours, and deletion records are retained so restored or delayed data
-        cannot reopen access. The client should also end the provider session and clear
-        local private data.
+        cannot reopen access. The client should also erase the device key and clear local
+        private data.
       operationId: deleteAccount
       responses:
         '204':
@@ -953,12 +1071,10 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      bearerFormat: JWT
+      bearerFormat: opaque
       description: |
-        Access token from the configured managed identity provider. The service verifies
-        issuer, audience, signature, expiry, and a verified email before mapping
-        `(issuer, subject)` to one account. Caller identity is never taken from a request
-        body or sender parameter.
+        Session token from joining or signing in. Caller identity is never taken from a
+        request body or sender parameter.
   parameters:
     InvitationId:
       name: invitationId
@@ -1024,6 +1140,12 @@ components:
         default: 24
       example: 24
   headers:
+    SessionNoStore:
+      description: Session tokens are never cached.
+      schema:
+        type: string
+        enum:
+          - no-store
     PrivateNoStore:
       description: Private content must not be stored by shared caches.
       schema:
@@ -1055,7 +1177,7 @@ components:
                 message: Provide a nonblank note or a valid attachment.
     Unauthorized:
       description: |
-        Missing, invalid, expired, unverified, or deleted-account bearer token. The caller
+        Missing, invalid, or expired session token, or a deleted account. The caller
         is not identified.
       content:
         application/json:
@@ -1067,6 +1189,23 @@ components:
               value:
                 code: unauthorized
                 message: Valid authentication is required.
+    LoginFailed:
+      description: The device could not prove who it is, or has no account here.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            loginFailed:
+              summary: Wrong proof, or a used or expired challenge
+              value:
+                code: login_failed
+                message: This device could not prove its identity. Try again.
+            notJoined:
+              summary: The proof is right but the device has no account
+              value:
+                code: not_joined
+                message: This device has no account here. Join with an invite code.
     RateLimited:
       description: Too many requests; honor Retry-After before retrying.
       headers:
@@ -1307,6 +1446,8 @@ components:
         - validation_failed
         - invalid_cursor
         - unauthorized
+        - login_failed
+        - not_joined
         - account_not_found
         - self_block
         - invitation_not_found
@@ -1340,22 +1481,107 @@ components:
           type: string
           format: uuid
           description: Echoed only for idempotency_conflict, identifying the conflicting sender-scoped request ID.
+    LoginChallenge:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - nonce
+        - expiresAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        nonce:
+          type: string
+          description: 32 random bytes in unpadded base64url.
+        expiresAt:
+          type: string
+          format: date-time
+    SignInRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - method
+        - challengeId
+        - publicKey
+        - proof
+      properties:
+        method:
+          type: string
+          enum:
+            - device_key
+        challengeId:
+          type: string
+          format: uuid
+        publicKey:
+          type: string
+          maxLength: 2048
+          description: P-256 public key as DER SubjectPublicKeyInfo, in unpadded base64url.
+        proof:
+          type: string
+          maxLength: 2048
+          description: Signature over the challenge, in unpadded base64url.
+    JoinRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - method
+        - challengeId
+        - publicKey
+        - proof
+        - inviteCode
+        - displayName
+      properties:
+        method:
+          type: string
+          enum:
+            - device_key
+        challengeId:
+          type: string
+          format: uuid
+        publicKey:
+          type: string
+          maxLength: 2048
+          description: P-256 public key as DER SubjectPublicKeyInfo, in unpadded base64url.
+        proof:
+          type: string
+          maxLength: 2048
+          description: Signature over the challenge, in unpadded base64url.
+        inviteCode:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,256}$'
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: Nickname shown to friends. Trimmed; control characters are rejected.
+    Session:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+        - expiresAt
+        - account
+      properties:
+        token:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        account:
+          $ref: '#/components/schemas/Account'
     Account:
       type: object
       additionalProperties: false
       required:
         - id
-        - email
         - displayName
         - createdAt
       properties:
         id:
           type: string
           format: uuid
-        email:
-          type: string
-          format: email
-          description: Verified account email; returned only for the authenticated account.
         displayName:
           type: string
           minLength: 1
