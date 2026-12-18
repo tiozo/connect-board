@@ -6,16 +6,22 @@ REPO_ROOT="$(cd "$DEV_DIR/.." && pwd)"
 # Stop Git Bash from rewriting container paths.
 export MSYS_NO_PATHCONV=1
 cd "$REPO_ROOT"
+DEVICE_LABEL=connect-board-dev-device
 
 case "${1:-}" in
     server)
-        bash dev/token.sh --keys-only
         docker compose -f dev/compose.yaml up --build --detach --wait
         echo "Server: http://127.0.0.1:${CB_DEV_PORT:-8080}"
         ;;
+    invite)
+        docker compose -f dev/compose.yaml exec -T server connectboard-invite
+        ;;
     app)
         name="${2:?usage: dev/run.sh app <name>}"
-        token="$(bash dev/token.sh "$name")"
+        if [[ ! "$name" =~ ^[a-z][a-z0-9-]{0,30}$ ]]; then
+            echo "Use lowercase letters, digits and hyphens for the name." >&2
+            exit 2
+        fi
         mkdir -p dev/attachments
         attachments="$DEV_DIR/attachments"
         display="${DISPLAY:-:0}"
@@ -26,10 +32,12 @@ case "${1:-}" in
             x11=/run/desktop/mnt/host/wslg/.X11-unix
         fi
         docker build -f tests/mobile/Dockerfile --target dev-app -t connect-board-app:dev .
-        CB_DEV_TOKEN="$token" docker run --rm \
+        # The volume is this person's device: it keeps their login key between runs.
+        docker volume create --label "$DEVICE_LABEL" "connect-board-dev_device-$name" >/dev/null
+        docker run --rm \
             --network connect-board-dev_default \
-            -e CB_DEV_TOKEN -e CB_DEV_SERVER=http://server:8080 \
             -e DISPLAY="$display" \
+            -v "connect-board-dev_device-$name:/root/.local/share/ConnectBoard" \
             -v "$x11:/tmp/.X11-unix" \
             -v "$attachments:/root/attachments:ro" \
             connect-board-app:dev
@@ -39,9 +47,12 @@ case "${1:-}" in
         ;;
     reset)
         docker compose -f dev/compose.yaml down --volumes
+        docker volume ls --quiet --filter "label=$DEVICE_LABEL" | while read -r volume; do
+            docker volume rm "$volume"
+        done
         ;;
     *)
-        echo "usage: dev/run.sh server | app <name> | stop | reset" >&2
+        echo "usage: dev/run.sh server | invite | app <name> | stop | reset" >&2
         exit 2
         ;;
 esac

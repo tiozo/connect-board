@@ -28,14 +28,12 @@ services:
         condition: service_healthy
     environment:
       CB_DATABASE_URL: &database postgresql://connectboard:dev-only@postgres:5432/connect_board
-      CB_AUTH_ISSUER: https://dev.connect-board.invalid
-      CB_AUTH_AUDIENCE: connect-board-dev
-      CB_AUTH_PUBLIC_KEY_FILE: /keys/dev-public.pem
+      # The address the app containers use. Devices sign it, so it must match what the app shows.
+      CB_PUBLIC_URL: http://server:8080
       CB_CURSOR_SECRET: dev-only-cursor-secret
       CB_LISTEN_HOST: 0.0.0.0
       CB_LISTEN_PORT: "8080"
     volumes:
-      - ./.keys/public:/keys:ro
       - media:/var/lib/connect-board/media
     ports:
       - "127.0.0.1:${CB_DEV_PORT:-8080}:8080"

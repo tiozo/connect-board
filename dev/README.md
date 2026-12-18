@@ -5,30 +5,29 @@ with Docker Desktop's WSL 2 backend.
 
 ```sh
 bash dev/run.sh server       # database and API on http://127.0.0.1:8080
-bash dev/run.sh app alice    # opens the app signed in as Alice
+bash dev/run.sh invite       # prints a code for the first person
+bash dev/run.sh app alice    # opens the app on Alice's device
 bash dev/run.sh app bob      # in a second terminal
 ```
 
 The first app build downloads Qt and can take 10 minutes or more.
 
-To connect the two accounts, create a code under **Friends** in one window and enter it in the
-other.
+Join as Alice with the printed code. Then create a code under **Friends** and join with it as Bob,
+which also makes them friends.
 
-- Any lowercase name works as an account and is created at first sign-in.
+- Any lowercase name works as a device. Each keeps its own login key in a Docker volume, so the
+  next run signs in by itself.
 - To send pictures, put them in `dev/attachments/`. The file picker shows that folder as
   `/root/attachments`.
 - Posts disappear after 24 hours. A cleanup service deletes them, as in production.
 - The database is set up only once. After a change to `server/db/001_initial.sql`, run `reset`.
-- A deleted account can't sign in again. Use another name, or reset.
-- `bash dev/token.sh alice` prints a token, valid for 12 hours, for use with `curl`.
 
 ```sh
 bash dev/run.sh stop         # keeps the data
-bash dev/run.sh reset        # deletes all local accounts and posts
+bash dev/run.sh reset        # deletes all local accounts, posts and device keys
 ```
 
-The signing key in `dev/.keys/` is created on your machine and ignored by Git. Only this local
-server trusts it. Don't use these files for staging or production.
+Don't use these files for staging or production.
 
 ## Tests
 
