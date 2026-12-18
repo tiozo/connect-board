@@ -20,6 +20,22 @@ The image contains `connectboard-server`, `connectboard-cleanup`, `connectboard-
 
 Optional server settings: `CB_DAILY_POST_LIMIT` (default 100) and `CB_DAILY_MEDIA_BYTES` (default 209715200) set how much one account may send in any 24 hours.
 
+## Request limits
+
+Beyond these, the server answers `429` with `Retry-After`. Counts are kept in memory, so addresses are never stored and a restart clears them.
+
+| What | Limit |
+|---|---|
+| Joining | 10 an hour per address |
+| Signing in | 30 in 10 minutes per address |
+| Login challenges | 40 in 10 minutes per address |
+| Invite codes | 10 in 24 hours per account |
+| All requests | 300 a minute per account, 1,200 a minute per address |
+
+Behind a proxy or tunnel, set `CB_TRUSTED_PROXIES` to the proxy's address or network, such as `127.0.0.1,172.16.0.0/12`. The server then takes the visitor's address from `X-Forwarded-For`. Without it, everyone behind the proxy shares the per-address limits. Never list a network that visitors can connect from directly.
+
+`CB_REQUEST_LIMITS=off` turns these limits off for a load test. Don't use it on a public server.
+
 ## Post lifetime
 
 Posts exist for 24 hours. The server refuses them from that moment, and the `connect-board-cleanup` CronJob deletes the post, its records and its files within the next 15 minutes. `connect-board-orphan-files` runs daily and also removes files that nothing refers to. Backups leave out posts, media and purge jobs. Don't take snapshots of the PostgreSQL or media volumes, because those would keep posts for longer.

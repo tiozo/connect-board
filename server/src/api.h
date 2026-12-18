@@ -5,6 +5,7 @@
 #include "database.h"
 #include "login.h"
 #include "posts.h"
+#include "request_limits.h"
 
 #include <QByteArray>
 #include <QHttpServer>
@@ -18,23 +19,28 @@ struct ApiRequest {
     QByteArray contentType;
     QByteArray idempotencyKey;
     QUrlQuery query;
+    RequestInfo info;
 };
 
 class Api {
 public:
-    Api(QString databaseUrl, const QString& publicUrl, QByteArray cursorSecret, QString mediaRoot, SendLimits limits = {});
+    Api(QString databaseUrl, const QString& publicUrl, QByteArray cursorSecret, QString mediaRoot, SendLimits limits = {},
+        RequestLimits requestLimits = {}, ClientAddress clientAddress = {});
 
     bool validate(QString* error = nullptr) const;
     bool registerRoutes(QHttpServer& server);
 
 private:
+    ApiRequest captureRequest(const QHttpServerRequest& request) const;
+    // Empty while the request is within every limit.
+    std::optional<ApiResult> overLimit(const RequestInfo& request) const;
     bool resolveActiveAccount(
         const ApiRequest& request,
         PgConnection& connection,
         Account& account,
         ApiResult& error) const;
 
-    QHttpServerResponse handleCreateChallenge();
+    QHttpServerResponse handleCreateChallenge(const ApiRequest& request);
     QHttpServerResponse handleJoin(const ApiRequest& request);
     QHttpServerResponse handleSignIn(const ApiRequest& request);
     QHttpServerResponse handleSignOut(const ApiRequest& request);
@@ -66,4 +72,6 @@ private:
     QString mediaRoot_;
     LoginService login_;
     PostService posts_;
+    RequestLimits requestLimits_;
+    ClientAddress clientAddress_;
 };

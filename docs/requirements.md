@@ -25,6 +25,7 @@ that exercises it: **UI** (real screens, fake server), **client** (app logic, fa
 | F7 | A post exists for 24 hours, then is unreachable for both people and permanently deleted, pictures included. Backups never contain posts | Done | UI, client, server; backup checked by hand |
 | F8 | Photos are stored and sent at no more than 2048 px, with a 480 px preview | Done | client, end-to-end, server |
 | F9 | Each account can send up to 100 posts and 200 MiB of pictures in 24 hours | Done | server |
+| F9 | Joining, signing in, invite codes and general requests are limited per address or account | Done; addresses behind the home tunnel not checked yet | server |
 
 The server stops showing a post at exactly 24 hours. The cleanup job deletes it within the next
 15 minutes. GIFs keep their original size, so the sending limit is what contains them.
@@ -34,7 +35,6 @@ The app opens in a window through `dev/run.sh`. Nobody has clicked through it by
 ## Still open before a pilot
 
 - Android build, with the device key in the Android Keystore, plus touch and screen-reader checks on a phone
-- Rate limits for joining, signing in, invites and general requests
 - Backups: remove old backups, fix the restore checksum path, and match the PostgreSQL client to the
   server. Version 17 tools restore the data into the version 16 server but report an error
 - Staging deployment, load test and recovery rehearsal

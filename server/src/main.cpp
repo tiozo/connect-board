@@ -48,7 +48,19 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    Api api(databaseUrl, publicUrl, cursorSecret, mediaRoot, limits);
+    const auto clientAddress = ClientAddress::fromSetting(environmentValue("CB_TRUSTED_PROXIES"));
+    if (!clientAddress) {
+        qCritical("Invalid trusted proxy address.");
+        return 1;
+    }
+    // Only for load tests, which send everything from one address.
+    const bool limitRequests = environmentValue("CB_REQUEST_LIMITS") != QStringLiteral("off");
+    if (!limitRequests) {
+        qWarning("Request limits are off.");
+    }
+
+    Api api(databaseUrl, publicUrl, cursorSecret, mediaRoot, limits,
+        limitRequests ? defaultRequestLimits() : RequestLimits(), *clientAddress);
     QString validationError;
     if (!api.validate(&validationError)) {
         qCritical("Invalid server configuration: %s", validationError.toUtf8().constData());

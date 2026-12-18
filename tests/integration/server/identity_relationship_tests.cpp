@@ -195,6 +195,10 @@ private slots:
     void invitationJoinsOnlyOnePerson();
     void sessionsEnd();
     void unusedAccountsAreDeleted();
+    void requestLimitsCount();
+    void requestLimitsOverHttp();
+    void clientAddress_data();
+    void clientAddress();
     void serverAddress_data();
     void serverAddress();
     void invitationExpiryAndCancellation();
@@ -750,6 +754,131 @@ void IdentityRelationshipTests::unusedAccountsAreDeleted() {
     QCOMPARE(request("GET", "/v1/me", friendOfLost->token).status, 200);
     QVERIFY(request("GET", "/v1/friends", friendOfLost->token).json.value("items").toArray().isEmpty());
     QCOMPARE(signIn(returning).status, 200);
+}
+
+void IdentityRelationshipTests::requestLimitsCount() {
+    using namespace std::chrono_literals;
+    const auto start = RequestLimit::Clock::now();
+    const RequestInfo join{"POST", "/v1/auth/join", "203.0.113.1", {}};
+    RequestInfo neighbour = join;
+    neighbour.address = "203.0.113.2";
+    RequestInfo reading{"", "/v1/me", "203.0.113.1", {}};
+
+    JoinLimit limit(3);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        QVERIFY(!limit.check(join, start + attempt * 1min));
+    }
+    const auto hit = limit.check(join, start + 10min);
+    QVERIFY(hit);
+    QCOMPARE(hit->retryAfterSeconds, 50 * 60);
+    // Others, and other requests, are unaffected. Blocked attempts don't extend the wait.
+    QVERIFY(!limit.check(neighbour, start + 10min));
+    QVERIFY(!limit.check(reading, start + 10min));
+    QVERIFY(limit.check(join, start + 1h - 1s));
+    QVERIFY(!limit.check(join, start + 1h));
+
+    // An account limit waits until the account is known; an address limit only looks before that.
+    AccountLimit perAccount(1);
+    AddressLimit perAddress(1);
+    QVERIFY(!perAccount.check(reading, start) && !perAccount.check(reading, start));
+    QVERIFY(!perAddress.check(reading, start) && perAddress.check(reading, start));
+    reading.accountId = "someone";
+    QVERIFY(!perAddress.check(reading, start));
+    QVERIFY(!perAccount.check(reading, start) && perAccount.check(reading, start));
+
+    // Parallel requests can't slip past.
+    SignInLimit shared(50);
+    std::atomic<int> passed = 0;
+    std::vector<std::thread> threads;
+    for (int thread = 0; thread < 8; ++thread) {
+        threads.emplace_back([&]() {
+            for (int attempt = 0; attempt < 100; ++attempt) {
+                passed += !shared.check({"POST", "/v1/auth/sign-in", "203.0.113.1", {}}, start);
+            }
+        });
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    QCOMPARE(passed.load(), 50);
+}
+
+void IdentityRelationshipTests::requestLimitsOverHttp() {
+    const TestDevice device;
+    QCOMPARE(join(device, serverInvitation(), "Limited").status, 201);
+    const auto other = bootstrapUser(QStringLiteral("limited-other"), QStringLiteral("Other"));
+    QVERIFY(other);
+
+    const quint16 mainPort = port_;
+    const auto restorePort = qScopeGuard([&]() { port_ = mainPort; });
+    RequestLimits limits;
+    limits.push_back(std::make_unique<ChallengeLimit>(5));
+    limits.push_back(std::make_unique<JoinLimit>(2));
+    limits.push_back(std::make_unique<SignInLimit>(1));
+    limits.push_back(std::make_unique<AccountLimit>(6));
+    limits.push_back(std::make_unique<InviteLimit>(2));
+    Api api(databaseUrl_, QString::fromLatin1(kServerUrl), QByteArrayLiteral("server-test-cursor-secret-0123456789"),
+        mediaDir_.path(), {}, std::move(limits), *ClientAddress::fromSetting("127.0.0.1"));
+    QHttpServer server;
+    QVERIFY(api.registerRoutes(server));
+    auto* tcpServer = new QTcpServer();
+    QVERIFY(tcpServer->listen(QHostAddress::LocalHost, 0) && server.bind(tcpServer));
+    port_ = tcpServer->serverPort();
+
+    const HttpResponse signedIn = signIn(device);
+    QCOMPARE(signedIn.status, 200);
+    const QByteArray token = signedIn.json.value("token").toString().toLatin1();
+    QCOMPARE(signIn(device).status, 429);
+    // Guessing codes stops working, even with a real code at the end.
+    QCOMPARE(join(TestDevice(), "GUESS-1", "Eve").status, 410);
+    QCOMPARE(join(TestDevice(), "GUESS-2", "Eve").status, 410);
+    const HttpResponse blocked = join(TestDevice(), serverInvitation(), "Eve");
+    QCOMPARE(blocked.status, 429);
+    QCOMPARE(blocked.json.value("code").toString(), QStringLiteral("rate_limited"));
+    QVERIFY(blocked.json.value("message").toString().contains("join"));
+    QCOMPARE(request("POST", "/v1/auth/challenges").status, 429);
+    // The proxy says this one comes from elsewhere.
+    QCOMPARE(requestRaw("POST", "/v1/auth/challenges", {}, {}, {{"Content-Type", "application/json"}, {"X-Forwarded-For", "203.0.113.9"}}).status, 201);
+
+    QVERIFY(!createInvitationCode(token).isEmpty() && !createInvitationCode(token).isEmpty());
+    QCOMPARE(request("POST", "/v1/invitations", token).status, 429);
+    QCOMPARE(request("GET", "/v1/invitations", token).status, 200);
+    QCOMPARE(request("GET", "/v1/me", token).status, 200);
+    QCOMPARE(request("GET", "/v1/me", token).status, 200);
+    QNetworkReply* reply = startRequestRaw("GET", "/v1/me", token, {}, {});
+    QSignalSpy finished(reply, &QNetworkReply::finished);
+    QVERIFY(finished.wait());
+    const int wait = reply->rawHeader("Retry-After").toInt();
+    QVERIFY(wait > 0 && wait <= 60);
+    QCOMPARE(finishReply(reply).status, 429);
+    QCOMPARE(request("GET", "/v1/me", other->token).status, 200);
+}
+
+void IdentityRelationshipTests::clientAddress_data() {
+    QTest::addColumn<QString>("trusted");
+    QTest::addColumn<QString>("peer");
+    QTest::addColumn<QByteArray>("forwarded");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("direct") << "" << "203.0.113.1" << QByteArray() << "203.0.113.1";
+    QTest::newRow("header from a stranger") << "127.0.0.1" << "203.0.113.1" << QByteArray("198.51.100.7") << "203.0.113.1";
+    QTest::newRow("header without trusted proxies") << "" << "127.0.0.1" << QByteArray("198.51.100.7") << "127.0.0.1";
+    QTest::newRow("behind a proxy") << "127.0.0.1, 172.16.0.0/12" << "172.18.0.1" << QByteArray("198.51.100.7") << "198.51.100.7";
+    QTest::newRow("visitor adds a false address") << "172.16.0.0/12" << "172.18.0.1" << QByteArray("1.2.3.4, 198.51.100.7") << "198.51.100.7";
+    QTest::newRow("two proxies") << "127.0.0.1,172.16.0.0/12" << "127.0.0.1" << QByteArray("198.51.100.7, 172.18.0.1") << "198.51.100.7";
+    QTest::newRow("broken header") << "127.0.0.1" << "127.0.0.1" << QByteArray("nonsense") << "127.0.0.1";
+    QTest::newRow("ipv4 written as ipv6") << "127.0.0.1" << "::ffff:127.0.0.1" << QByteArray("198.51.100.7") << "198.51.100.7";
+    QTest::newRow("ipv6 home network") << "" << "2001:db8:1:2:aaaa::1" << QByteArray() << "2001:db8:1:2::";
+}
+
+void IdentityRelationshipTests::clientAddress() {
+    QFETCH(QString, trusted);
+    QFETCH(QString, peer);
+    QFETCH(QByteArray, forwarded);
+    QFETCH(QString, expected);
+    const auto address = ClientAddress::fromSetting(trusted);
+    QVERIFY(address);
+    QCOMPARE(address->resolve(QHostAddress(peer), forwarded), expected);
+    QVERIFY(!ClientAddress::fromSetting("not-an-address"));
 }
 
 void IdentityRelationshipTests::serverAddress_data() {

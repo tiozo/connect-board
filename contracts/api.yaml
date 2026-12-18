@@ -68,6 +68,8 @@ info:
       posts and 200 MiB by default). Retracted posts count until they expire; retries of a
       delivered post do not. Beyond the limit, sending returns `429 rate_limited` with
       `Retry-After`.
+    - Joining, signing in, and challenges are limited per network address. Invitations and
+      all other requests are limited per account. They return the same `429`.
 
     ## Media and errors
     - A send contains a nonblank note of at most 2,000 Unicode code points, one attachment,

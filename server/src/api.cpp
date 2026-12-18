@@ -21,16 +21,6 @@
 
 namespace {
 
-ApiRequest captureRequest(const QHttpServerRequest& request) {
-    ApiRequest captured;
-    captured.authorization = request.value(QByteArrayLiteral("Authorization"));
-    captured.body = request.body();
-    captured.contentType = request.value(QByteArrayLiteral("Content-Type"));
-    captured.idempotencyKey = request.value(QByteArrayLiteral("Idempotency-Key"));
-    captured.query = request.query();
-    return captured;
-}
-
 bool decodeUtf8(const QByteArray& bytes, QString* text) {
     QStringDecoder decoder(QStringDecoder::Utf8);
     const QString decoded = decoder.decode(bytes);
@@ -262,12 +252,15 @@ bool parsePagination(const ApiRequest& request, int* limit, QString* cursor, Api
 
 }
 
-Api::Api(QString databaseUrl, const QString& publicUrl, QByteArray cursorSecret, QString mediaRoot, SendLimits limits)
+Api::Api(QString databaseUrl, const QString& publicUrl, QByteArray cursorSecret, QString mediaRoot, SendLimits limits,
+    RequestLimits requestLimits, ClientAddress clientAddress)
     : databaseUrl_(std::move(databaseUrl))
     , cursorSecret_(std::move(cursorSecret))
     , mediaRoot_(std::move(mediaRoot))
     , login_(publicUrl)
-    , posts_(cursorSecret_, mediaRoot_, limits) {}
+    , posts_(cursorSecret_, mediaRoot_, limits)
+    , requestLimits_(std::move(requestLimits))
+    , clientAddress_(std::move(clientAddress)) {}
 
 bool Api::validate(QString* error) const {
     if (cursorSecret_.size() < 16) {
@@ -297,8 +290,9 @@ bool Api::registerRoutes(QHttpServer& server) {
     ok = server.route(
         QStringLiteral("/v1/auth/challenges"),
         QHttpServerRequest::Method::Post,
-        [this](const QHttpServerRequest&) -> QFuture<QHttpServerResponse> {
-            return QtConcurrent::run([this]() { return handleCreateChallenge(); });
+        [this](const QHttpServerRequest& request) -> QFuture<QHttpServerResponse> {
+            const ApiRequest captured = captureRequest(request);
+            return QtConcurrent::run([this, captured]() { return handleCreateChallenge(captured); });
         }) != nullptr && ok;
 
     ok = server.route(
@@ -504,11 +498,39 @@ bool Api::registerRoutes(QHttpServer& server) {
     return ok;
 }
 
+ApiRequest Api::captureRequest(const QHttpServerRequest& request) const {
+    ApiRequest captured;
+    captured.authorization = request.value(QByteArrayLiteral("Authorization"));
+    captured.body = request.body();
+    captured.contentType = request.value(QByteArrayLiteral("Content-Type"));
+    captured.idempotencyKey = request.value(QByteArrayLiteral("Idempotency-Key"));
+    captured.query = request.query();
+    captured.info.method = request.method() == QHttpServerRequest::Method::Post ? QByteArrayLiteral("POST") : QByteArray();
+    captured.info.path = request.url().path();
+    captured.info.address = clientAddress_.resolve(request.remoteAddress(), request.value(QByteArrayLiteral("X-Forwarded-For")));
+    return captured;
+}
+
+std::optional<ApiResult> Api::overLimit(const RequestInfo& request) const {
+    for (const auto& limit : requestLimits_) {
+        if (const std::optional<LimitHit> hit = limit->check(request)) {
+            ApiResult result = errorResult(429, QStringLiteral("rate_limited"), hit->message);
+            result.headers.append({QByteArrayLiteral("Retry-After"), QByteArray::number(hit->retryAfterSeconds)});
+            return result;
+        }
+    }
+    return std::nullopt;
+}
+
 bool Api::resolveActiveAccount(
     const ApiRequest& request,
     PgConnection& connection,
     Account& account,
     ApiResult& error) const {
+    if (const auto limited = overLimit(request.info)) {
+        error = *limited;
+        return false;
+    }
     const QByteArray token = bearerToken(request);
     if (token.isEmpty()) {
         error = unauthorizedResult();
@@ -522,6 +544,12 @@ bool Api::resolveActiveAccount(
     const SessionLookup session = login_.findSession(connection, token);
     if (session.status == SessionStatus::Active) {
         account = session.account;
+        RequestInfo known = request.info;
+        known.accountId = account.id;
+        if (const auto limited = overLimit(known)) {
+            error = *limited;
+            return false;
+        }
         return true;
     }
     error = session.status == SessionStatus::Invalid ? unauthorizedResult() : internalErrorResult();
@@ -548,12 +576,18 @@ QHttpServerResponse Api::toResponse(const ApiResult& result) {
     return response;
 }
 
-QHttpServerResponse Api::handleCreateChallenge() {
+QHttpServerResponse Api::handleCreateChallenge(const ApiRequest& request) {
+    if (const auto limited = overLimit(request.info)) {
+        return toResponse(*limited);
+    }
     PgConnection connection = PgConnection::open(databaseUrl_);
     return toResponse(connection.isOpen() ? login_.createChallenge(connection) : internalErrorResult());
 }
 
 QHttpServerResponse Api::handleJoin(const ApiRequest& request) {
+    if (const auto limited = overLimit(request.info)) {
+        return toResponse(*limited);
+    }
     LoginRequest login;
     ApiResult error;
     if (!parseLoginRequest(request, true, &login, &error)) {
@@ -564,6 +598,9 @@ QHttpServerResponse Api::handleJoin(const ApiRequest& request) {
 }
 
 QHttpServerResponse Api::handleSignIn(const ApiRequest& request) {
+    if (const auto limited = overLimit(request.info)) {
+        return toResponse(*limited);
+    }
     LoginRequest login;
     ApiResult error;
     if (!parseLoginRequest(request, false, &login, &error)) {
