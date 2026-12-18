@@ -1,11 +1,13 @@
 #include "database.h"
+#include "login.h"
 #include "relationships.h"
+#include "welcome_page.h"
 
 #include <QCoreApplication>
 #include <QString>
 #include <cstdio>
 
-// Prints a single-use invite code, valid for 24 hours, so the first person can join.
+// Prints a single-use invite link, valid for 24 hours, so the first person can join.
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
 
@@ -27,6 +29,7 @@ int main(int argc, char** argv) {
         qCritical("Unable to create an invite code.");
         return 1;
     }
-    std::printf("%s\n", qPrintable(code));
+    const QString serverUrl = LoginService::normalizedUrl(qEnvironmentVariable("CB_PUBLIC_URL"));
+    std::printf("%s\n", qPrintable(serverUrl.isEmpty() ? code : inviteLink(serverUrl, code)));
     return 0;
 }

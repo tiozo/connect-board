@@ -33,6 +33,8 @@ add_library(connectboard_server_lib STATIC
     src/retention.h
     src/relationships.cpp
     src/relationships.h
+    src/welcome_page.cpp
+    src/welcome_page.h
 )
 target_include_directories(connectboard_server_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(connectboard_server_lib PUBLIC cxx_std_20)

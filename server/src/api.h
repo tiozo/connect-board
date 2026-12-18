@@ -40,6 +40,7 @@ private:
         Account& account,
         ApiResult& error) const;
 
+    QHttpServerResponse handleWelcomePage(const ApiRequest& request);
     QHttpServerResponse handleCreateChallenge(const ApiRequest& request);
     QHttpServerResponse handleJoin(const ApiRequest& request);
     QHttpServerResponse handleSignIn(const ApiRequest& request);

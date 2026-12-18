@@ -36,6 +36,7 @@ The server binary requires `CB_DATABASE_URL`, `CB_PUBLIC_URL`, `CB_CURSOR_SECRET
 - Private media: JPEG/PNG re-encoding with metadata stripping, animated GIF validation and metadata stripping, still JPEG previews, content-type/format/size/frame/decode-dimension limits, malformed-file rejection, storage failure without visible partial posts, authorized preview/media proxying with no storage details, and `private, no-store`/`nosniff` headers.
 - Stored sizes: stills fit 2048 px and previews 480 px, rotation is kept, screenshots stay PNG, and large opaque PNGs become JPEG.
 - Sending limits: posts and bytes per 24 hours, retries and retracted posts, and parallel sends.
+- The invite welcome page and the policy that lets only its own script run.
 - Request limits: counting and waiting, parallel requests, per address and per account, and finding the visitor behind a trusted proxy.
 - Expiry: access ends at 24 hours, cleanup removes the post, records and files, and one stuck file does not hold up the rest.
 - Lifecycle: recipient hide (204 idempotent, sender/third 404), sender retract (204 idempotent, purge job scheduling, record retention), blocked reads, and cleanup purging retracted/deleted media plus stale abandoned uploads and aged orphan files.
@@ -43,4 +44,4 @@ The server binary requires `CB_DATABASE_URL`, `CB_PUBLIC_URL`, `CB_CURSOR_SECRET
 
 ## Outcome
 
-All 23 test functions pass (last run 2026-12-18).
+All 24 test functions pass (last run 2026-12-18).

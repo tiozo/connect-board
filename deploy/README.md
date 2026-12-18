@@ -66,13 +66,13 @@ kubectl -n connect-board wait --for=condition=complete job/connect-board-migrate
 kubectl -n connect-board rollout status deployment/connect-board-server
 ```
 
-Make the first invite code and join with it in the app. It works once, within 24 hours:
+Make the first invite link and paste it into the app. It works once, within 24 hours:
 
 ```sh
 kubectl -n connect-board exec deployment/connect-board-server -- connectboard-invite
 ```
 
-Everyone else joins with a code from a friend.
+Everyone else joins with a link or QR code from a friend. `GET /join` is the page that opens when they tap the link; the code after `#` never reaches the server.
 
 ## Staging verification checklist
 

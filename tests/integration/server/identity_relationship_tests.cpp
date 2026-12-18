@@ -5,6 +5,7 @@
 #include "login_methods.h"
 #include "media.h"
 #include "relationships.h"
+#include "welcome_page.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -195,6 +196,7 @@ private slots:
     void invitationJoinsOnlyOnePerson();
     void sessionsEnd();
     void unusedAccountsAreDeleted();
+    void welcomePageOpens();
     void requestLimitsCount();
     void requestLimitsOverHttp();
     void clientAddress_data();
@@ -754,6 +756,23 @@ void IdentityRelationshipTests::unusedAccountsAreDeleted() {
     QCOMPARE(request("GET", "/v1/me", friendOfLost->token).status, 200);
     QVERIFY(request("GET", "/v1/friends", friendOfLost->token).json.value("items").toArray().isEmpty());
     QCOMPARE(signIn(returning).status, 200);
+}
+
+void IdentityRelationshipTests::welcomePageOpens() {
+    QCOMPARE(inviteLink("https://board.test", "CB-1"), QStringLiteral("https://board.test/join#CB-1"));
+    QNetworkReply* reply = startRequestRaw("GET", "/join", {}, {}, {});
+    QSignalSpy finished(reply, &QNetworkReply::finished);
+    QVERIFY(finished.wait());
+    const QByteArray policy = reply->rawHeader("Content-Security-Policy");
+    const HttpResponse page = finishReply(reply);
+    QCOMPARE(page.status, 200);
+    QVERIFY(page.contentType.startsWith("text/html"));
+    QCOMPARE(page.xContentTypeOptions, QByteArrayLiteral("nosniff"));
+    // The browser runs the page's own script and nothing else.
+    const qsizetype start = page.raw.indexOf("<script>") + 8;
+    const QByteArray script = page.raw.mid(start, page.raw.indexOf("</script>") - start);
+    QVERIFY(policy.contains("script-src 'sha256-" + QCryptographicHash::hash(script, QCryptographicHash::Sha256).toBase64() + "'"));
+    QVERIFY(policy.contains("default-src 'none'") && !policy.contains("unsafe"));
 }
 
 void IdentityRelationshipTests::requestLimitsCount() {

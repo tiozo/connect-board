@@ -3,6 +3,7 @@
 #include "login_methods.h"
 #include "multipart.h"
 #include "relationships.h"
+#include "welcome_page.h"
 
 #include <QFuture>
 #include <QHttpHeaders>
@@ -286,6 +287,14 @@ bool Api::validate(QString* error) const {
 
 bool Api::registerRoutes(QHttpServer& server) {
     bool ok = true;
+
+    ok = server.route(
+        QStringLiteral("/join"),
+        QHttpServerRequest::Method::Get,
+        [this](const QHttpServerRequest& request) -> QFuture<QHttpServerResponse> {
+            const ApiRequest captured = captureRequest(request);
+            return QtConcurrent::run([this, captured]() { return handleWelcomePage(captured); });
+        }) != nullptr && ok;
 
     ok = server.route(
         QStringLiteral("/v1/auth/challenges"),
@@ -574,6 +583,11 @@ QHttpServerResponse Api::toResponse(const ApiResult& result) {
         response.setHeaders(std::move(headers));
     }
     return response;
+}
+
+QHttpServerResponse Api::handleWelcomePage(const ApiRequest& request) {
+    const auto limited = overLimit(request.info);
+    return toResponse(limited ? *limited : welcomePage());
 }
 
 QHttpServerResponse Api::handleCreateChallenge(const ApiRequest& request) {

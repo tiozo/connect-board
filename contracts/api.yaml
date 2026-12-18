@@ -17,6 +17,8 @@ info:
     - The server address is scheme, host, and any nonstandard port in lowercase, without a
       trailing slash, such as `https://api.connect-board.example`. Signing it stops another
       server from reusing a proof.
+    - An invite link is `<server address>/join#<code>`. `GET /join` is a web page for people,
+      outside this contract. The app reads the server and code from the link.
     - A challenge works once and expires after 2 minutes.
     - Joining needs an invite code and creates the account. A friend's code also creates the
       friendship. A code made on the server lets the first person join.
