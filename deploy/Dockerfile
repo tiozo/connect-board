@@ -17,7 +17,7 @@ RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /
        ca-certificates libqt6core6t64 libqt6gui6 libqt6httpserver6 libqt6concurrent6 libpq5 libssl3t64 \
        postgresql-client openssl \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /build/server/connectboard-server /build/server/connectboard-cleanup /build/server/connectboard-migrate /usr/local/bin/
+COPY --from=build /build/server/connectboard-server /build/server/connectboard-cleanup /build/server/connectboard-migrate /build/server/connectboard-invite /usr/local/bin/
 RUN useradd --system --uid 10001 --home-dir /var/lib/connect-board connectboard \
     && install -d -o connectboard -g connectboard -m 0750 /var/lib/connect-board/media
 COPY server/db/001_initial.sql /usr/local/share/connect-board/001_initial.sql

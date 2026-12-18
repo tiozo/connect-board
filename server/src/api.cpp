@@ -1,5 +1,6 @@
 #include "api.h"
 
+#include "login_methods.h"
 #include "multipart.h"
 #include "relationships.h"
 
@@ -15,6 +16,7 @@
 #include <QStringList>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <algorithm>
 #include <utility>
 
 namespace {
@@ -88,6 +90,80 @@ bool parseInviteCodeRequest(const ApiRequest& request, QString* code, ApiResult*
         return false;
     }
     *code = codeValue.toString();
+    return true;
+}
+
+// Empty unless the request carries "Authorization: Bearer <token>".
+QByteArray bearerToken(const ApiRequest& request) {
+    const int separator = request.authorization.indexOf(' ');
+    if (separator <= 0 || request.authorization.left(separator).compare(QByteArrayLiteral("Bearer"), Qt::CaseInsensitive) != 0) {
+        return {};
+    }
+    return request.authorization.mid(separator + 1).trimmed();
+}
+
+bool parseBase64Url(const QJsonValue& value, QByteArray* bytes) {
+    constexpr int kMaxLength = 2048;
+    const QByteArray text = value.toString().toLatin1();
+    if (text.isEmpty() || text.size() > kMaxLength) {
+        return false;
+    }
+    const auto decoded = QByteArray::fromBase64Encoding(
+        text, QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals | QByteArray::AbortOnBase64DecodingErrors);
+    *bytes = *decoded;
+    return bool(decoded) && !bytes->isEmpty();
+}
+
+// Trims the nickname. Control characters could break up lists where it is shown.
+bool parseDisplayName(const QJsonValue& value, QString* name) {
+    constexpr int kMaxLength = 40;
+    *name = value.toString().trimmed();
+    const QList<uint> characters = name->toUcs4();
+    if (characters.isEmpty() || characters.size() > kMaxLength) {
+        return false;
+    }
+    return std::none_of(characters.begin(), characters.end(), [](uint character) {
+        const QChar::Category category = QChar::category(character);
+        return category == QChar::Other_Control || category == QChar::Other_Surrogate
+            || category == QChar::Separator_Line || category == QChar::Separator_Paragraph;
+    });
+}
+
+bool parseLoginRequest(const ApiRequest& request, bool joining, LoginRequest* login, ApiResult* error) {
+    QJsonObject object;
+    if (!parseJsonObjectBody(request.body, &object)) {
+        *error = validationError(QStringLiteral("Request body must be valid JSON."));
+        return false;
+    }
+    QStringList allowed = {
+        QStringLiteral("method"), QStringLiteral("challengeId"), QStringLiteral("publicKey"), QStringLiteral("proof")};
+    if (joining) {
+        allowed += {QStringLiteral("inviteCode"), QStringLiteral("displayName")};
+    }
+    if (!hasOnlyKeys(object, allowed)) {
+        *error = validationError(QStringLiteral("Request body contains unsupported fields."));
+        return false;
+    }
+    login->method = object.value(QStringLiteral("method")).toString();
+    login->challengeId = object.value(QStringLiteral("challengeId")).toString();
+    if (!loginMethodFor(login->method) || !isValidUuid(login->challengeId)
+        || !parseBase64Url(object.value(QStringLiteral("publicKey")), &login->publicKey)
+        || !parseBase64Url(object.value(QStringLiteral("proof")), &login->proof)) {
+        *error = validationError(QStringLiteral("The sign-in details are invalid."));
+        return false;
+    }
+    if (!joining) {
+        return true;
+    }
+    login->inviteCode = object.value(QStringLiteral("inviteCode")).toString();
+    if (!isValidInviteCode(login->inviteCode)) {
+        *error = validationError(QStringLiteral("Invite code is invalid."));
+        return false;
+    }
+    if (!parseDisplayName(object.value(QStringLiteral("displayName")), &login->displayName)) {
+        *error = validationError(QStringLiteral("Choose a nickname of 1 to 40 characters."));
+        return false;
+    }
     return true;
 }
 
@@ -186,11 +262,11 @@ bool parsePagination(const ApiRequest& request, int* limit, QString* cursor, Api
 
 }
 
-Api::Api(QString databaseUrl, AuthConfig authConfig, QByteArray cursorSecret, QString mediaRoot, SendLimits limits)
+Api::Api(QString databaseUrl, const QString& publicUrl, QByteArray cursorSecret, QString mediaRoot, SendLimits limits)
     : databaseUrl_(std::move(databaseUrl))
     , cursorSecret_(std::move(cursorSecret))
     , mediaRoot_(std::move(mediaRoot))
-    , verifier_(std::move(authConfig))
+    , login_(publicUrl)
     , posts_(cursorSecret_, mediaRoot_, limits) {}
 
 bool Api::validate(QString* error) const {
@@ -206,11 +282,48 @@ bool Api::validate(QString* error) const {
         }
         return false;
     }
-    return verifier_.canLoadPublicKey(error);
+    if (!login_.isConfigured()) {
+        if (error) {
+            *error = QStringLiteral("The public address must be an HTTP or HTTPS URL.");
+        }
+        return false;
+    }
+    return true;
 }
 
 bool Api::registerRoutes(QHttpServer& server) {
     bool ok = true;
+
+    ok = server.route(
+        QStringLiteral("/v1/auth/challenges"),
+        QHttpServerRequest::Method::Post,
+        [this](const QHttpServerRequest&) -> QFuture<QHttpServerResponse> {
+            return QtConcurrent::run([this]() { return handleCreateChallenge(); });
+        }) != nullptr && ok;
+
+    ok = server.route(
+        QStringLiteral("/v1/auth/join"),
+        QHttpServerRequest::Method::Post,
+        [this](const QHttpServerRequest& request) -> QFuture<QHttpServerResponse> {
+            const ApiRequest captured = captureRequest(request);
+            return QtConcurrent::run([this, captured]() { return handleJoin(captured); });
+        }) != nullptr && ok;
+
+    ok = server.route(
+        QStringLiteral("/v1/auth/sign-in"),
+        QHttpServerRequest::Method::Post,
+        [this](const QHttpServerRequest& request) -> QFuture<QHttpServerResponse> {
+            const ApiRequest captured = captureRequest(request);
+            return QtConcurrent::run([this, captured]() { return handleSignIn(captured); });
+        }) != nullptr && ok;
+
+    ok = server.route(
+        QStringLiteral("/v1/auth/sign-out"),
+        QHttpServerRequest::Method::Post,
+        [this](const QHttpServerRequest& request) -> QFuture<QHttpServerResponse> {
+            const ApiRequest captured = captureRequest(request);
+            return QtConcurrent::run([this, captured]() { return handleSignOut(captured); });
+        }) != nullptr && ok;
 
     ok = server.route(
         QStringLiteral("/v1/me"),
@@ -391,51 +504,27 @@ bool Api::registerRoutes(QHttpServer& server) {
     return ok;
 }
 
-std::optional<VerifiedIdentity> Api::authenticate(const ApiRequest& request) const {
-    if (request.authorization.isEmpty()) {
-        return std::nullopt;
-    }
-    const int separator = request.authorization.indexOf(' ');
-    if (separator <= 0) {
-        return std::nullopt;
-    }
-    const QByteArray scheme = request.authorization.left(separator);
-    if (scheme.compare(QByteArrayLiteral("Bearer"), Qt::CaseInsensitive) != 0) {
-        return std::nullopt;
-    }
-    const QByteArray token = request.authorization.mid(separator + 1).trimmed();
-    if (token.isEmpty()) {
-        return std::nullopt;
-    }
-    return verifier_.verify(token);
-}
-
 bool Api::resolveActiveAccount(
     const ApiRequest& request,
     PgConnection& connection,
     Account& account,
     ApiResult& error) const {
-    const std::optional<VerifiedIdentity> identity = authenticate(request);
-    if (!identity) {
+    const QByteArray token = bearerToken(request);
+    if (token.isEmpty()) {
         error = unauthorizedResult();
         return false;
     }
-    QString dbError;
-    connection = PgConnection::open(databaseUrl_, &dbError);
+    connection = PgConnection::open(databaseUrl_);
     if (!connection.isOpen()) {
         error = internalErrorResult();
         return false;
     }
-    const AccountLookupResult lookup = findActiveAccount(connection, *identity);
-    if (lookup.status == AccountLookupStatus::Found) {
-        account = lookup.account;
+    const SessionLookup session = login_.findSession(connection, token);
+    if (session.status == SessionStatus::Active) {
+        account = session.account;
         return true;
     }
-    if (lookup.status == AccountLookupStatus::NotMapped || lookup.status == AccountLookupStatus::Deleted) {
-        error = unauthorizedResult();
-        return false;
-    }
-    error = internalErrorResult();
+    error = session.status == SessionStatus::Invalid ? unauthorizedResult() : internalErrorResult();
     return false;
 }
 
@@ -459,32 +548,52 @@ QHttpServerResponse Api::toResponse(const ApiResult& result) {
     return response;
 }
 
+QHttpServerResponse Api::handleCreateChallenge() {
+    PgConnection connection = PgConnection::open(databaseUrl_);
+    return toResponse(connection.isOpen() ? login_.createChallenge(connection) : internalErrorResult());
+}
+
+QHttpServerResponse Api::handleJoin(const ApiRequest& request) {
+    LoginRequest login;
+    ApiResult error;
+    if (!parseLoginRequest(request, true, &login, &error)) {
+        return toResponse(error);
+    }
+    PgConnection connection = PgConnection::open(databaseUrl_);
+    return toResponse(connection.isOpen() ? login_.join(connection, login) : internalErrorResult());
+}
+
+QHttpServerResponse Api::handleSignIn(const ApiRequest& request) {
+    LoginRequest login;
+    ApiResult error;
+    if (!parseLoginRequest(request, false, &login, &error)) {
+        return toResponse(error);
+    }
+    PgConnection connection = PgConnection::open(databaseUrl_);
+    return toResponse(connection.isOpen() ? login_.signIn(connection, login) : internalErrorResult());
+}
+
+QHttpServerResponse Api::handleSignOut(const ApiRequest& request) {
+    PgConnection connection;
+    Account caller;
+    ApiResult error;
+    if (!resolveActiveAccount(request, connection, caller, error)) {
+        return toResponse(error);
+    }
+    return toResponse(login_.signOut(connection, bearerToken(request)));
+}
+
 QHttpServerResponse Api::handleGetMe(const ApiRequest& request) {
-    const std::optional<VerifiedIdentity> identity = authenticate(request);
-    if (!identity) {
-        return toResponse(unauthorizedResult());
+    PgConnection connection;
+    Account caller;
+    ApiResult error;
+    if (!resolveActiveAccount(request, connection, caller, error)) {
+        return toResponse(error);
     }
-
-    QString dbError;
-    PgConnection connection = PgConnection::open(databaseUrl_, &dbError);
-    if (!connection.isOpen()) {
-        return toResponse(internalErrorResult());
-    }
-
-    const AccountLookupResult lookup = bootstrapAccount(connection, *identity);
-    if (lookup.status == AccountLookupStatus::NotMapped || lookup.status == AccountLookupStatus::Deleted) {
-        return toResponse(unauthorizedResult());
-    }
-    if (lookup.status != AccountLookupStatus::Found) {
-        return toResponse(internalErrorResult());
-    }
-
-    QJsonObject body;
-    body.insert(QStringLiteral("id"), lookup.account.id);
-    body.insert(QStringLiteral("email"), lookup.account.email);
-    body.insert(QStringLiteral("displayName"), lookup.account.displayName);
-    body.insert(QStringLiteral("createdAt"), lookup.account.createdAt);
-    return toResponse(jsonResult(200, body));
+    return toResponse(jsonResult(200, {
+        {QStringLiteral("id"), caller.id},
+        {QStringLiteral("displayName"), caller.displayName},
+        {QStringLiteral("createdAt"), caller.createdAt}}));
 }
 
 QHttpServerResponse Api::handleCreateInvitation(const ApiRequest& request) {

@@ -20,46 +20,43 @@ BEGIN
 END;
 $fn$;
 
-INSERT INTO accounts (id, issuer, subject, email, display_name) VALUES
-    ('11111111-1111-4111-8111-111111111111', 'https://id.example', 'alice', 'alice@example.com', 'Alice'),
-    ('22222222-2222-4222-8222-222222222222', 'https://id.example', 'bob', 'bob@example.com', 'Bob'),
-    ('33333333-3333-4333-8333-333333333333', 'https://id.example', 'carol', 'carol@example.com', 'Carol'),
-    ('44444444-4444-4444-8444-444444444444', 'https://id.example', 'dave', 'dave@example.com', 'Dave');
+INSERT INTO accounts (id, display_name) VALUES
+    ('11111111-1111-4111-8111-111111111111', 'Alice'),
+    ('22222222-2222-4222-8222-222222222222', 'Bob'),
+    ('33333333-3333-4333-8333-333333333333', 'Carol'),
+    ('44444444-4444-4444-8444-444444444444', 'Dave');
 
 SELECT pg_temp.expect_error($sql$
-    INSERT INTO accounts (id, issuer, subject, email, display_name)
-    VALUES ('55555555-5555-4555-8555-555555555555', 'https://id.example', 'alice', 'alice2@example.com', 'Alice Two')
-$sql$, '23505', 'duplicate provider identity');
-
-SELECT pg_temp.expect_error($sql$
-    INSERT INTO accounts (issuer, subject, email, display_name)
-    VALUES ('   ', 'blank-issuer', 'blank@example.com', 'Blank')
-$sql$, '23514', 'blank issuer');
-
-SELECT pg_temp.expect_error($sql$
-    INSERT INTO accounts (issuer, subject, email, display_name)
-    VALUES ('https://id.example', 'long-name', 'long@example.com', repeat('x', 101))
+    INSERT INTO accounts (display_name) VALUES (repeat('x', 101))
 $sql$, '23514', 'display name over 100 characters');
 
 SELECT pg_temp.expect_error($sql$
-    INSERT INTO accounts (issuer, subject, email, display_name, created_at, deleted_at)
-    VALUES ('https://id.example', 'bad-delete', 'bad@example.com', 'Bad', now(), now() - interval '1 second')
+    INSERT INTO accounts (display_name, created_at, deleted_at) VALUES ('Bad', now(), now() - interval '1 second')
 $sql$, '23514', 'deleted before created');
 
-UPDATE accounts SET deleted_at = now() WHERE id = '44444444-4444-4444-8444-444444444444';
+INSERT INTO credentials (account_id, method, public_key) VALUES
+    ('11111111-1111-4111-8111-111111111111', 'device_key', 'alice-key');
 
 SELECT pg_temp.expect_error($sql$
-    INSERT INTO accounts (issuer, subject, email, display_name)
-    VALUES ('https://id.example', 'dave', 'dave2@example.com', 'Dave Two')
-$sql$, '23505', 'deleted provider identity cannot be recreated');
+    INSERT INTO credentials (account_id, method, public_key)
+    VALUES ('11111111-1111-4111-8111-111111111111', 'device_key', 'second-key')
+$sql$, '23505', 'second device for one person');
 
-DO $check$
-BEGIN
-    IF (SELECT count(*) FROM accounts WHERE issuer = 'https://id.example' AND subject = 'dave') <> 1 THEN
-        RAISE EXCEPTION 'deleted account mapping was not retained';
-    END IF;
-END;
-$check$;
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO credentials (account_id, method, public_key)
+    VALUES ('22222222-2222-4222-8222-222222222222', 'device_key', 'alice-key')
+$sql$, '23505', 'one key for two accounts');
+
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO credentials (account_id, method, public_key)
+    VALUES ('22222222-2222-4222-8222-222222222222', 'password', 'bob-key')
+$sql$, '23514', 'unknown login method');
+
+SELECT pg_temp.expect_error($sql$
+    INSERT INTO sessions (token_hash, account_id) VALUES ('plain-token', '11111111-1111-4111-8111-111111111111')
+$sql$, '23514', 'session token stored without hashing');
+
+INSERT INTO invitations (code) VALUES ('MADE-ON-SERVER');
 
 INSERT INTO media (id, kind, content_type, size_bytes, width, height, frame_count, storage_key, preview_storage_key) VALUES
     ('aaaaaaaa-0000-4000-8000-000000000001', 'jpeg', 'image/jpeg', 1024, 640, 480, 1, 'private/jpeg/1', 'private/preview/1'),

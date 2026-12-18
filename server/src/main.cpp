@@ -1,7 +1,6 @@
 #include "api.h"
 
 #include <QCoreApplication>
-#include <QFile>
 #include <QHostAddress>
 #include <QString>
 #include <QTcpServer>
@@ -23,33 +22,15 @@ int main(int argc, char** argv) {
     if (databaseUrl.isEmpty()) {
         databaseUrl = environmentValue("DATABASE_URL");
     }
-    const QString issuer = environmentValue("CB_AUTH_ISSUER");
-    const QString audience = environmentValue("CB_AUTH_AUDIENCE");
+    // The address people enter in the app. Devices sign it, so it must match exactly.
+    const QString publicUrl = environmentValue("CB_PUBLIC_URL");
     const QByteArray cursorSecret = environmentValue("CB_CURSOR_SECRET").toUtf8();
     const QString mediaRoot = environmentValue("CB_MEDIA_ROOT");
 
-    QByteArray publicKeyPem = environmentValue("CB_AUTH_PUBLIC_KEY_PEM").toUtf8();
-    if (publicKeyPem.isEmpty()) {
-        const QString keyFile = environmentValue("CB_AUTH_PUBLIC_KEY_FILE");
-        if (!keyFile.isEmpty()) {
-            QFile file(keyFile);
-            if (!file.open(QIODevice::ReadOnly)) {
-                qCritical("Unable to read authentication public key file.");
-                return 1;
-            }
-            publicKeyPem = file.readAll();
-        }
-    }
-
-    if (databaseUrl.isEmpty() || issuer.isEmpty() || audience.isEmpty() || publicKeyPem.isEmpty() || cursorSecret.isEmpty() || mediaRoot.isEmpty()) {
+    if (databaseUrl.isEmpty() || publicUrl.isEmpty() || cursorSecret.isEmpty() || mediaRoot.isEmpty()) {
         qCritical("Missing required server configuration.");
         return 1;
     }
-
-    AuthConfig authConfig;
-    authConfig.issuer = issuer;
-    authConfig.audience = audience;
-    authConfig.publicKeyPem = publicKeyPem;
 
     SendLimits limits;
     bool postLimitOk = true;
@@ -67,10 +48,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    Api api(databaseUrl, authConfig, cursorSecret, mediaRoot, limits);
+    Api api(databaseUrl, publicUrl, cursorSecret, mediaRoot, limits);
     QString validationError;
     if (!api.validate(&validationError)) {
-        qCritical("Invalid authentication configuration: %s", validationError.toUtf8().constData());
+        qCritical("Invalid server configuration: %s", validationError.toUtf8().constData());
         return 1;
     }
 

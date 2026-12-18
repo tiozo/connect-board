@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
         qCritical("Cleanup failed: %s", error.toUtf8().constData());
         return 1;
     }
-    qInfo("Cleanup completed: %d expired posts, %d purge jobs, %d orphan files",
-          summary.postsExpired, summary.jobsCompleted, summary.orphanFilesRemoved);
+    qInfo("Cleanup completed: %d expired posts, %d unused accounts, %d purge jobs, %d orphan files",
+          summary.postsExpired, summary.accountsRemoved, summary.jobsCompleted, summary.orphanFilesRemoved);
     return 0;
 }

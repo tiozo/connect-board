@@ -1,6 +1,6 @@
 # Connect Board staging and recovery runbook (Steps 10-12)
 
-This directory contains the K3s manifests, server image build, backup/restore scripts, and operational checklist. Staging deployment, HTTPS verification, load testing from a second machine, encrypted-at-rest confirmation, restore rehearsal, and pilot release are environment gates that require the target K3s cluster and real provider credentials.
+This directory contains the K3s manifests, server image build, backup/restore scripts, and operational checklist. Staging deployment, HTTPS verification, load testing from a second machine, encrypted-at-rest confirmation, restore rehearsal, and pilot release are environment gates that require the target K3s cluster.
 
 ## Build and load the image
 
@@ -16,7 +16,7 @@ docker save connect-board-server:staging | k3s ctr images import -
 
 For a registry, push `connect-board-server:staging` and update `deploy/k8s/kustomization.yaml`.
 
-The image contains `connectboard-server`, `connectboard-cleanup`, `connectboard-migrate`, `connect-board-backup`, and `connect-board-restore`. The server runs as UID 10001 with media under `/var/lib/connect-board/media`.
+The image contains `connectboard-server`, `connectboard-cleanup`, `connectboard-migrate`, `connectboard-invite`, `connect-board-backup`, and `connect-board-restore`. The server runs as UID 10001 with media under `/var/lib/connect-board/media`.
 
 Optional server settings: `CB_DAILY_POST_LIMIT` (default 100) and `CB_DAILY_MEDIA_BYTES` (default 209715200) set how much one account may send in any 24 hours.
 
@@ -34,23 +34,29 @@ kubectl -n connect-board create secret generic connect-board-db \
   --from-literal=POSTGRES_DB=connect_board
 kubectl -n connect-board create secret generic connect-board-server \
   --from-literal=CB_DATABASE_URL='postgresql://connectboard:<strong-password>@postgres:5432/connect_board' \
-  --from-literal=CB_AUTH_ISSUER='<oidc-issuer>' \
-  --from-literal=CB_AUTH_AUDIENCE='<oidc-audience>' \
-  --from-literal=CB_CURSOR_SECRET='<at-least-16-random-bytes>' \
-  --from-file=CB_AUTH_PUBLIC_KEY_PEM='<provider-public-key.pem>'
+  --from-literal=CB_PUBLIC_URL='https://api.connect-board.example' \
+  --from-literal=CB_CURSOR_SECRET='<at-least-16-random-bytes>'
 kubectl -n connect-board create secret generic connect-board-backup-key \
   --from-file=backup-key='<backup-key-file>'
 kubectl create secret tls connect-board-tls -n connect-board \
   --cert='<fullchain.pem>' --key='<privkey.pem>'
 ```
 
-Update the placeholder host `api.connect-board.example` in `deploy/k8s/server.yaml` before applying. Keep the database password, backup key, and TLS key out of version control and logs.
+Update the placeholder host `api.connect-board.example` in `deploy/k8s/server.yaml` before applying. `CB_PUBLIC_URL` must be the address people enter in the app, because each device signs it. After a change, people enter the new address and sign in with the same device. Keep the database password, backup key, and TLS key out of version control and logs.
 
 ```sh
 kubectl apply -k deploy/k8s
 kubectl -n connect-board wait --for=condition=complete job/connect-board-migrate --timeout=120s
 kubectl -n connect-board rollout status deployment/connect-board-server
 ```
+
+Make the first invite code and join with it in the app. It works once, within 24 hours:
+
+```sh
+kubectl -n connect-board exec deployment/connect-board-server -- connectboard-invite
+```
+
+Everyone else joins with a code from a friend.
 
 ## Staging verification checklist
 
@@ -96,7 +102,7 @@ Record the backup timestamp, restored database version, API image tag, and any m
 
 ## Secret rotation
 
-- OIDC provider public key: update `CB_AUTH_PUBLIC_KEY_PEM` in `connect-board-server`, then `kubectl -n connect-board rollout restart deployment/connect-board-server`; verify old provider tokens fail and new tokens bootstrap correctly without recreating deleted accounts.
+- Logins: nothing to rotate. The server holds only public keys. `DELETE FROM sessions` signs everyone out, and their apps sign in again by themselves.
 - Cursor secret: rotate `CB_CURSOR_SECRET`; existing cursors become invalid and clients restart pagination from the first page.
 - Backup key: create a new key version, update `connect-board-backup-key`, run a new encrypted backup, and verify restore with the new key before retiring the old key.
 - Database password: rotate `connect-board-db` and `CB_DATABASE_URL` together, restart PostgreSQL and API pods, and verify health/media storage.

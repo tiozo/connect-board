@@ -1,11 +1,13 @@
 #include "api.h"
 #include "cleanup.h"
 #include "database.h"
-#include "identity.h"
+#include "login.h"
+#include "login_methods.h"
 #include "media.h"
 #include "relationships.h"
 
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QColor>
 #include <QDateTime>
 #include <QDir>
@@ -29,11 +31,12 @@
 #include <QUrl>
 #include <QtTest/QtTest>
 
-#include <openssl/bio.h>
+#include <openssl/core_names.h>
+#include <openssl/ec.h>
 #include <openssl/evp.h>
-#include <openssl/pem.h>
-#include <openssl/rsa.h>
+#include <openssl/x509.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -63,6 +66,40 @@ struct TestUser {
 QByteArray base64Url(const QByteArray& data) {
     return data.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
 }
+
+constexpr auto kServerUrl = "https://board.test";
+
+// Signs like a phone does.
+class TestDevice {
+public:
+    explicit TestDevice(const char* curve = "P-256")
+        : key_(EVP_EC_gen(curve), &EVP_PKEY_free) {}
+
+    QByteArray publicKey(bool compressed = false) const {
+        EVP_PKEY_set_utf8_string_param(
+            key_.get(), OSSL_PKEY_PARAM_EC_POINT_CONVERSION_FORMAT,
+            compressed ? OSSL_PKEY_EC_POINT_CONVERSION_FORMAT_COMPRESSED : OSSL_PKEY_EC_POINT_CONVERSION_FORMAT_UNCOMPRESSED);
+        unsigned char* encoded = nullptr;
+        const int size = i2d_PUBKEY(key_.get(), &encoded);
+        const QByteArray result(reinterpret_cast<const char*>(encoded), size);
+        OPENSSL_free(encoded);
+        return result;
+    }
+    QByteArray sign(const QByteArray& message) const {
+        const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+        size_t size = 0;
+        const auto data = reinterpret_cast<const unsigned char*>(message.constData());
+        EVP_DigestSignInit(context.get(), nullptr, EVP_sha256(), nullptr, key_.get());
+        EVP_DigestSign(context.get(), nullptr, &size, data, message.size());
+        QByteArray signature(static_cast<int>(size), Qt::Uninitialized);
+        EVP_DigestSign(context.get(), reinterpret_cast<unsigned char*>(signature.data()), &size, data, message.size());
+        signature.resize(static_cast<int>(size));
+        return signature;
+    }
+
+private:
+    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key_;
+};
 
 QByteArray multipartBody(const QByteArray& boundary, const QList<QPair<QString, QString>>& fields) {
     QByteArray body;
@@ -152,8 +189,14 @@ class IdentityRelationshipTests : public QObject {
 private slots:
     void initTestCase();
     void cleanupTestCase();
-    void tokenVerification();
-    void identityBootstrapAndRevocation();
+    void joinWithDeviceKey();
+    void signInNeedsTheRightProof_data();
+    void signInNeedsTheRightProof();
+    void invitationJoinsOnlyOnePerson();
+    void sessionsEnd();
+    void unusedAccountsAreDeleted();
+    void serverAddress_data();
+    void serverAddress();
     void invitationExpiryAndCancellation();
     void invitationAcceptanceAndSelfInvite();
     void friendshipAndBlocks();
@@ -172,13 +215,15 @@ private slots:
     void privacyMatrix();
 
 private:
-    QByteArray tokenFor(
-        const QString& subject,
-        const QString& email,
-        const QString& name,
-        QJsonObject overrides = {},
-        bool includeName = true) const;
-    QByteArray signJwt(const QJsonObject& claims) const;
+    QJsonObject challenge();
+    // The body of a join or sign-in request. Tests change single fields to break it.
+    QJsonObject proof(
+        const TestDevice& device,
+        const QByteArray& action,
+        const QString& serverUrl = QString::fromLatin1(kServerUrl));
+    HttpResponse join(const TestDevice& device, const QString& code, const QString& name);
+    HttpResponse signIn(const TestDevice& device);
+    QString serverInvitation();
     HttpResponse request(
         const QByteArray& method,
         const QString& path,
@@ -225,15 +270,11 @@ private:
         bool includeNote,
         const QByteArray& attachment,
         const QByteArray& attachmentContentType);
-    std::optional<TestUser> bootstrapUser(const QString& subject, const QString& name);
+    std::optional<TestUser> bootstrapUser(const QString& label, const QString& name);
     QString createInvitationCode(const QByteArray& token, QString* invitationId = nullptr);
     bool makeFriends(const TestUser& inviter, const TestUser& acceptor);
 
     QString databaseUrl_;
-    QString issuer_;
-    QString audience_;
-    QByteArray publicKeyPem_;
-    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> privateKey_{nullptr, &EVP_PKEY_free};
     std::unique_ptr<Api> api_;
     std::unique_ptr<QHttpServer> server_;
     std::unique_ptr<QNetworkAccessManager> network_;
@@ -245,8 +286,6 @@ void IdentityRelationshipTests::initTestCase() {
     databaseUrl_ = qEnvironmentVariable(
         "CB_DATABASE_URL",
         QStringLiteral("postgresql://postgres:test@postgres:5432/connect_board_test"));
-    issuer_ = QStringLiteral("https://issuer.test");
-    audience_ = QStringLiteral("connect-board-test");
 
     QString dbError;
     PgConnection connection = PgConnection::open(databaseUrl_, &dbError);
@@ -256,32 +295,10 @@ void IdentityRelationshipTests::initTestCase() {
     QVERIFY(schema.ok());
     QCOMPARE(schema.rows(), 1);
 
-    EVP_PKEY_CTX* context = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
-    QVERIFY(context != nullptr);
-    QVERIFY(EVP_PKEY_keygen_init(context) == 1);
-    QVERIFY(EVP_PKEY_CTX_set_rsa_keygen_bits(context, 2048) == 1);
-    EVP_PKEY* generated = nullptr;
-    QVERIFY(EVP_PKEY_keygen(context, &generated) == 1);
-    EVP_PKEY_CTX_free(context);
-    privateKey_.reset(generated);
-    QVERIFY(privateKey_ != nullptr);
-
-    BIO* bio = BIO_new(BIO_s_mem());
-    QVERIFY(bio != nullptr);
-    QVERIFY(PEM_write_bio_PUBKEY(bio, privateKey_.get()) == 1);
-    BUF_MEM* memory = nullptr;
-    BIO_get_mem_ptr(bio, &memory);
-    publicKeyPem_ = QByteArray(memory->data, static_cast<int>(memory->length));
-    BIO_free(bio);
-
-    AuthConfig authConfig;
-    authConfig.issuer = issuer_;
-    authConfig.audience = audience_;
-    authConfig.publicKeyPem = publicKeyPem_;
     QVERIFY(mediaDir_.isValid());
     api_ = std::make_unique<Api>(
         databaseUrl_,
-        authConfig,
+        QString::fromLatin1(kServerUrl),
         QByteArrayLiteral("server-test-cursor-secret-0123456789"),
         mediaDir_.path());
     QString validationError;
@@ -301,74 +318,38 @@ void IdentityRelationshipTests::cleanupTestCase() {
     network_.reset();
     server_.reset();
     api_.reset();
-    privateKey_.reset();
 }
 
-QByteArray IdentityRelationshipTests::signJwt(const QJsonObject& claims) const {
-    QJsonObject header;
-    header.insert(QStringLiteral("alg"), QStringLiteral("RS256"));
-    header.insert(QStringLiteral("typ"), QStringLiteral("JWT"));
-    const QByteArray headerPart = base64Url(QJsonDocument(header).toJson(QJsonDocument::Compact));
-    const QByteArray payloadPart = base64Url(QJsonDocument(claims).toJson(QJsonDocument::Compact));
-    const QByteArray signingInput = headerPart + '.' + payloadPart;
-
-    EVP_MD_CTX* context = EVP_MD_CTX_new();
-    if (!context) {
-        return {};
-    }
-    if (EVP_DigestSignInit(context, nullptr, EVP_sha256(), nullptr, privateKey_.get()) != 1) {
-        EVP_MD_CTX_free(context);
-        return {};
-    }
-    size_t signatureLength = 0;
-    if (EVP_DigestSign(
-            context,
-            nullptr,
-            &signatureLength,
-            reinterpret_cast<const unsigned char*>(signingInput.constData()),
-            static_cast<size_t>(signingInput.size())) != 1) {
-        EVP_MD_CTX_free(context);
-        return {};
-    }
-    QByteArray signature(static_cast<int>(signatureLength), Qt::Uninitialized);
-    if (EVP_DigestSign(
-            context,
-            reinterpret_cast<unsigned char*>(signature.data()),
-            &signatureLength,
-            reinterpret_cast<const unsigned char*>(signingInput.constData()),
-            static_cast<size_t>(signingInput.size())) != 1) {
-        EVP_MD_CTX_free(context);
-        return {};
-    }
-    EVP_MD_CTX_free(context);
-    signature.resize(static_cast<int>(signatureLength));
-    return signingInput + '.' + base64Url(signature);
+QJsonObject IdentityRelationshipTests::challenge() {
+    return request(QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/challenges")).json;
 }
 
-QByteArray IdentityRelationshipTests::tokenFor(
-    const QString& subject,
-    const QString& email,
-    const QString& name,
-    QJsonObject overrides,
-    bool includeName) const {
-    QJsonObject claims;
-    claims.insert(QStringLiteral("iss"), issuer_);
-    claims.insert(QStringLiteral("aud"), audience_);
-    claims.insert(QStringLiteral("sub"), subject);
-    claims.insert(QStringLiteral("email"), email);
-    claims.insert(QStringLiteral("email_verified"), true);
-    if (includeName) {
-        claims.insert(QStringLiteral("name"), name);
-    }
-    claims.insert(QStringLiteral("exp"), static_cast<double>(QDateTime::currentSecsSinceEpoch() + 600));
-    for (auto iterator = overrides.begin(); iterator != overrides.end(); ++iterator) {
-        if (iterator.value().isUndefined() || iterator.value().isNull()) {
-            claims.remove(iterator.key());
-        } else {
-            claims.insert(iterator.key(), iterator.value());
-        }
-    }
-    return signJwt(claims);
+QJsonObject IdentityRelationshipTests::proof(const TestDevice& device, const QByteArray& action, const QString& serverUrl) {
+    const QJsonObject issued = challenge();
+    const QByteArray nonce = QByteArray::fromBase64(
+        issued.value(QStringLiteral("nonce")).toString().toLatin1(), QByteArray::Base64UrlEncoding);
+    return {
+        {QStringLiteral("method"), QStringLiteral("device_key")},
+        {QStringLiteral("challengeId"), issued.value(QStringLiteral("id"))},
+        {QStringLiteral("publicKey"), QString::fromLatin1(base64Url(device.publicKey()))},
+        {QStringLiteral("proof"), QString::fromLatin1(base64Url(device.sign(DeviceKeyLogin::message({action, serverUrl, nonce}))))}};
+}
+
+HttpResponse IdentityRelationshipTests::join(const TestDevice& device, const QString& code, const QString& name) {
+    QJsonObject body = proof(device, QByteArrayLiteral("join"));
+    body.insert(QStringLiteral("inviteCode"), code);
+    body.insert(QStringLiteral("displayName"), name);
+    return requestJson(QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/join"), {}, body);
+}
+
+HttpResponse IdentityRelationshipTests::signIn(const TestDevice& device) {
+    return requestJson(
+        QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/sign-in"), {}, proof(device, QByteArrayLiteral("sign-in")));
+}
+
+QString IdentityRelationshipTests::serverInvitation() {
+    PgConnection connection = PgConnection::open(databaseUrl_);
+    return createServerInvitation(connection);
 }
 
 HttpResponse IdentityRelationshipTests::request(
@@ -523,19 +504,17 @@ HttpResponse IdentityRelationshipTests::requestJson(
     return request(method, path, token, QJsonDocument(body).toJson(QJsonDocument::Compact));
 }
 
-std::optional<TestUser> IdentityRelationshipTests::bootstrapUser(const QString& subject, const QString& name) {
-    TestUser user;
-    user.token = tokenFor(subject, subject + QStringLiteral("@example.com"), name);
-    const HttpResponse response = request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), user.token);
-    if (response.status != 200) {
+std::optional<TestUser> IdentityRelationshipTests::bootstrapUser(const QString& label, const QString& name) {
+    const HttpResponse response = join(TestDevice(), serverInvitation(), name);
+    if (response.status != 201) {
+        qWarning("%s could not join: %d %s", qPrintable(label), response.status, response.raw.constData());
         return std::nullopt;
     }
-    user.id = response.json.value(QStringLiteral("id")).toString();
-    user.displayName = response.json.value(QStringLiteral("displayName")).toString();
-    if (user.id.isEmpty()) {
-        return std::nullopt;
-    }
-    return user;
+    const QJsonObject account = response.json.value(QStringLiteral("account")).toObject();
+    return TestUser{
+        response.json.value(QStringLiteral("token")).toString().toLatin1(),
+        account.value(QStringLiteral("id")).toString(),
+        account.value(QStringLiteral("displayName")).toString()};
 }
 
 QString IdentityRelationshipTests::createInvitationCode(const QByteArray& token, QString* invitationId) {
@@ -562,130 +541,232 @@ bool IdentityRelationshipTests::makeFriends(const TestUser& inviter, const TestU
     return response.status == 201;
 }
 
-void IdentityRelationshipTests::tokenVerification() {
-    const QByteArray validToken = tokenFor(
-        QStringLiteral("verify-alice"),
-        QStringLiteral("verify-alice@example.com"),
-        QStringLiteral("Verify Alice"));
-    const HttpResponse valid = request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), validToken);
-    QCOMPARE(valid.status, 200);
-    QCOMPARE(valid.json.value(QStringLiteral("email")).toString(), QStringLiteral("verify-alice@example.com"));
-    QCOMPARE(valid.json.value(QStringLiteral("displayName")).toString(), QStringLiteral("Verify Alice"));
-    QVERIFY(!valid.json.value(QStringLiteral("createdAt")).toString().isEmpty());
-    const QString accountId = valid.json.value(QStringLiteral("id")).toString();
-    QVERIFY(!accountId.isEmpty());
+void IdentityRelationshipTests::joinWithDeviceKey() {
+    const TestDevice aliceDevice;
+    const HttpResponse alice = join(aliceDevice, serverInvitation(), QStringLiteral("  Ånh 🌸 "));
+    QCOMPARE(alice.status, 201);
+    QCOMPARE(alice.cacheControl, QByteArrayLiteral("no-store"));
+    const QByteArray token = alice.json.value("token").toString().toLatin1();
+    QCOMPARE(alice.json.value("account").toObject().value("displayName").toString(), QStringLiteral("Ånh 🌸"));
 
-    const HttpResponse again = request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), validToken);
+    const HttpResponse me = request("GET", "/v1/me", token);
+    QCOMPARE(me.status, 200);
+    QCOMPARE(me.json, alice.json.value("account").toObject());
+    QCOMPARE(me.json.keys(), QStringList({"createdAt", "displayName", "id"}));
+    // A code made on the server adds no friend; a friend's code does.
+    QVERIFY(request("GET", "/v1/friends", token).json.value("items").toArray().isEmpty());
+    const TestDevice bobDevice;
+    const QString code = createInvitationCode(token);
+    const HttpResponse bob = join(bobDevice, code, QStringLiteral("Bob"));
+    QCOMPARE(bob.status, 201);
+    const QJsonArray friends = request("GET", "/v1/friends", token).json.value("items").toArray();
+    QCOMPARE(friends.size(), 1);
+    QCOMPARE(friends.first().toObject().value("friend").toObject().value("displayName").toString(), QStringLiteral("Bob"));
+
+    // Joining twice, as after a lost answer, signs in to the same account. So does the same key
+    // written another way.
+    const HttpResponse again = join(bobDevice, code, QStringLiteral("Someone else"));
     QCOMPARE(again.status, 200);
-    QCOMPARE(again.json.value(QStringLiteral("id")).toString(), accountId);
+    QCOMPARE(again.json.value("account"), bob.json.value("account"));
+    QJsonObject compressed = proof(bobDevice, "sign-in");
+    compressed.insert("publicKey", QString::fromLatin1(base64Url(bobDevice.publicKey(true))));
+    QCOMPARE(requestJson("POST", "/v1/auth/sign-in", {}, compressed).json.value("account"), bob.json.value("account"));
 
-    const HttpResponse missing = request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"));
-    QCOMPARE(missing.status, 401);
-    QCOMPARE(missing.json.value(QStringLiteral("code")).toString(), QStringLiteral("unauthorized"));
+    // The server stores the key and a hash of the token, never the token.
+    QString error;
+    PgConnection connection = PgConnection::open(databaseUrl_, &error);
+    QVERIFY2(connection.isOpen(), qPrintable(error));
+    const QByteArray id = me.json.value("id").toString().toLatin1();
+    PgResult stored = connection.execParams(
+        "SELECT encode(c.public_key, 'hex'), encode(s.token_hash, 'hex') FROM credentials c JOIN sessions s USING (account_id) WHERE account_id = $1::uuid", {id});
+    QVERIFY(stored.ok() && stored.rows() == 1);
+    QCOMPARE(stored.value(0, 0).toLatin1(), aliceDevice.publicKey().toHex());
+    QCOMPARE(stored.value(0, 1).toLatin1(), QCryptographicHash::hash(token, QCryptographicHash::Sha256).toHex());
 
-    const HttpResponse wrongScheme = request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), QByteArrayLiteral("not-a-jwt"));
-    QCOMPARE(wrongScheme.status, 401);
-
-    const QByteArray expiredToken = tokenFor(
-        QStringLiteral("verify-expired"),
-        QStringLiteral("verify-expired@example.com"),
-        QStringLiteral("Expired"),
-        QJsonObject{{QStringLiteral("exp"), static_cast<double>(QDateTime::currentSecsSinceEpoch() - 1)}});
-    QCOMPARE(request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), expiredToken).status, 401);
-
-    const QByteArray wrongIssuer = tokenFor(
-        QStringLiteral("verify-issuer"),
-        QStringLiteral("verify-issuer@example.com"),
-        QStringLiteral("Issuer"),
-        QJsonObject{{QStringLiteral("iss"), QStringLiteral("https://other-issuer.test")}});
-    QCOMPARE(request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), wrongIssuer).status, 401);
-
-    const QByteArray wrongAudience = tokenFor(
-        QStringLiteral("verify-audience"),
-        QStringLiteral("verify-audience@example.com"),
-        QStringLiteral("Audience"),
-        QJsonObject{{QStringLiteral("aud"), QStringLiteral("other-audience")}});
-    QCOMPARE(request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), wrongAudience).status, 401);
-
-    const QByteArray unverified = tokenFor(
-        QStringLiteral("verify-unverified"),
-        QStringLiteral("verify-unverified@example.com"),
-        QStringLiteral("Unverified"),
-        QJsonObject{{QStringLiteral("email_verified"), false}});
-    QCOMPARE(request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), unverified).status, 401);
-
-    const QByteArray missingVerification = tokenFor(
-        QStringLiteral("verify-missing-verified"),
-        QStringLiteral("verify-missing-verified@example.com"),
-        QStringLiteral("Missing Verified"),
-        QJsonObject{{QStringLiteral("email_verified"), QJsonValue::Null}});
-    QCOMPARE(request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), missingVerification).status, 401);
-
-    const QByteArray missingEmail = tokenFor(
-        QStringLiteral("verify-missing-email"),
-        QStringLiteral("unused@example.com"),
-        QStringLiteral("Missing Email"),
-        QJsonObject{{QStringLiteral("email"), QJsonValue::Null}});
-    QCOMPARE(request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), missingEmail).status, 401);
-
-    QByteArray tampered = validToken;
-    const int lastDot = tampered.lastIndexOf('.');
-    QVERIFY(lastDot > 0);
-    const char replacement = tampered.at(tampered.size() - 1) == 'A' ? 'B' : 'A';
-    tampered[tampered.size() - 1] = replacement;
-    QCOMPARE(request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), tampered).status, 401);
-
-    QJsonArray audienceArray;
-    audienceArray.append(audience_);
-    const QByteArray arrayAudience = tokenFor(
-        QStringLiteral("verify-array-audience"),
-        QStringLiteral("verify-array-audience@example.com"),
-        QStringLiteral("Array Audience"),
-        QJsonObject{{QStringLiteral("aud"), audienceArray}});
-    QCOMPARE(request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), arrayAudience).status, 200);
-
-    QString dbError;
-    PgConnection connection = PgConnection::open(databaseUrl_, &dbError);
-    QVERIFY2(connection.isOpen(), qPrintable(dbError));
-    PgResult count = connection.execParams(
-        QByteArrayLiteral("SELECT count(*)::text FROM accounts WHERE issuer = $1 AND subject = $2"),
-        {issuer_.toUtf8(), QByteArrayLiteral("verify-missing-verified")});
-    QVERIFY(count.ok());
-    QCOMPARE(count.value(0, 0), QStringLiteral("0"));
+    const QString unused = serverInvitation();
+    for (const QString& name : {QString(), QStringLiteral("   "), QString(41, 'x'), QStringLiteral("Two\nlines")}) {
+        QCOMPARE(join(TestDevice(), unused, name).status, 400);
+    }
+    QCOMPARE(join(TestDevice(), "UNKNOWN-CODE", "Eve").status, 410);
+    QCOMPARE(join(TestDevice(), unused, QString(40, 'x')).status, 201);
+    // Accepting a server code while already signed in would do nothing, so it is refused.
+    QCOMPARE(requestJson("POST", "/v1/invitations/accept", token, {{"code", serverInvitation()}}).status, 410);
 }
 
-void IdentityRelationshipTests::identityBootstrapAndRevocation() {
-    const auto user = bootstrapUser(QStringLiteral("revocation-alice"), QStringLiteral("Revocation Alice"));
-    QVERIFY(user.has_value());
-    QVERIFY(!user->id.isEmpty());
+void IdentityRelationshipTests::signInNeedsTheRightProof_data() {
+    QTest::addColumn<QString>("change");
+    QTest::addColumn<int>("status");
+    QTest::newRow("unchanged") << "" << 200;
+    QTest::newRow("another device signed it") << "other-key" << 401;
+    QTest::newRow("signed for another server") << "other-server" << 401;
+    QTest::newRow("signed for joining") << "other-action" << 401;
+    QTest::newRow("signed another challenge") << "other-challenge" << 401;
+    QTest::newRow("challenge used before") << "used" << 401;
+    QTest::newRow("challenge expired") << "expired" << 401;
+    QTest::newRow("altered signature") << "altered" << 401;
+    QTest::newRow("another kind of key") << "other-curve" << 401;
+    QTest::newRow("device never joined") << "stranger" << 401;
+    QTest::newRow("unknown method") << "method" << 400;
+    QTest::newRow("key is not base64") << "encoding" << 400;
+    QTest::newRow("extra field") << "extra" << 400;
+}
 
-    const QByteArray firstToken = user->token;
-    const QByteArray friendsToken = user->token;
-    const HttpResponse friendsBefore = request(QByteArrayLiteral("GET"), QStringLiteral("/v1/friends"), friendsToken);
-    QCOMPARE(friendsBefore.status, 200);
-    QVERIFY(friendsBefore.json.value(QStringLiteral("items")).isArray());
+void IdentityRelationshipTests::signInNeedsTheRightProof() {
+    QFETCH(QString, change);
+    QFETCH(int, status);
+    const TestDevice device;
+    const TestDevice other(change == "other-curve" ? "P-384" : "P-256");
+    const HttpResponse joined = join(device, serverInvitation(), "Proof");
+    QCOMPARE(joined.status, 201);
 
-    QString dbError;
-    PgConnection connection = PgConnection::open(databaseUrl_, &dbError);
-    QVERIFY2(connection.isOpen(), qPrintable(dbError));
-    PgResult deleted = connection.execParams(
-        QByteArrayLiteral("UPDATE accounts SET deleted_at = now() WHERE id = $1::uuid"),
-        {user->id.toUtf8()});
-    QVERIFY(deleted.ok());
+    QJsonObject body = proof(device, change == "other-action" ? "join" : "sign-in",
+        change == "other-server" ? QStringLiteral("https://evil.test") : QString::fromLatin1(kServerUrl));
+    if (change == "other-key") {
+        body.insert("proof", proof(other, "sign-in").value("proof"));
+    } else if (change == "other-challenge") {
+        body.insert("challengeId", challenge().value("id"));
+    } else if (change == "used") {
+        // Even a failed attempt uses up the challenge.
+        QJsonObject wrong = body;
+        wrong.insert("publicKey", QString::fromLatin1(base64Url(other.publicKey())));
+        QCOMPARE(requestJson("POST", "/v1/auth/sign-in", {}, wrong).status, 401);
+    } else if (change == "expired") {
+        PgConnection connection = PgConnection::open(databaseUrl_);
+        QVERIFY(connection.execParams("UPDATE login_challenges SET expires_at = now() WHERE id = $1::uuid",
+            {body.value("challengeId").toString().toLatin1()}).ok());
+    } else if (change == "altered") {
+        QByteArray signature = QByteArray::fromBase64(body.value("proof").toString().toLatin1(), QByteArray::Base64UrlEncoding);
+        signature.back() = static_cast<char>(signature.back() ^ 1);
+        body.insert("proof", QString::fromLatin1(base64Url(signature)));
+    } else if (change == "other-curve" || change == "stranger") {
+        body = proof(other, "sign-in");
+    } else if (change == "method") {
+        body.insert("method", "password");
+    } else if (change == "encoding") {
+        body.insert("publicKey", "not base64!");
+    } else if (change == "extra") {
+        body.insert("accountId", joined.json.value("account").toObject().value("id"));
+    }
+    const HttpResponse response = requestJson("POST", "/v1/auth/sign-in", {}, body);
+    QCOMPARE(response.status, status);
+    QCOMPARE(response.json.contains("token"), status == 200);
+    if (change == "stranger") {
+        QCOMPARE(response.json.value("code").toString(), QStringLiteral("not_joined"));
+    }
+}
 
-    const HttpResponse meAfterDelete = request(QByteArrayLiteral("GET"), QStringLiteral("/v1/me"), firstToken);
-    QCOMPARE(meAfterDelete.status, 401);
-    QCOMPARE(meAfterDelete.json.value(QStringLiteral("code")).toString(), QStringLiteral("unauthorized"));
+void IdentityRelationshipTests::invitationJoinsOnlyOnePerson() {
+    const auto alice = bootstrapUser(QStringLiteral("one-alice"), QStringLiteral("Alice"));
+    QVERIFY(alice);
+    const QString code = createInvitationCode(alice->token);
+    PgConnection connection = PgConnection::open(databaseUrl_);
+    const auto accounts = [&]() { return connection.execParams("SELECT count(*) FROM accounts").value(0, 0).toInt(); };
+    const int before = accounts();
 
-    const HttpResponse friendsAfterDelete = request(QByteArrayLiteral("GET"), QStringLiteral("/v1/friends"), friendsToken);
-    QCOMPARE(friendsAfterDelete.status, 401);
+    QList<QNetworkReply*> replies;
+    const std::array<TestDevice, 4> devices;
+    for (const TestDevice& device : devices) {
+        QJsonObject body = proof(device, "join");
+        body.insert("inviteCode", code);
+        body.insert("displayName", "Racer");
+        replies.append(startRequestRaw("POST", "/v1/auth/join", {}, QJsonDocument(body).toJson(), {{"Content-Type", "application/json"}}));
+    }
+    int joined = 0;
+    for (QNetworkReply* reply : replies) {
+        const int status = finishReply(reply).status;
+        QVERIFY(status == 201 || status == 410);
+        joined += status == 201;
+    }
+    QCOMPARE(joined, 1);
+    // The others left no account behind.
+    QCOMPARE(accounts(), before + 1);
+    QCOMPARE(request("GET", "/v1/friends", alice->token).json.value("items").toArray().size(), 1);
+}
 
-    PgResult count = connection.execParams(
-        QByteArrayLiteral("SELECT count(*)::text FROM accounts WHERE issuer = $1 AND subject = $2 AND deleted_at IS NOT NULL"),
-        {issuer_.toUtf8(), QByteArrayLiteral("revocation-alice")});
-    QVERIFY(count.ok());
-    QCOMPARE(count.value(0, 0), QStringLiteral("1"));
+void IdentityRelationshipTests::sessionsEnd() {
+    const TestDevice device;
+    const HttpResponse joined = join(device, serverInvitation(), "Session");
+    QCOMPARE(joined.status, 201);
+    const QByteArray first = joined.json.value("token").toString().toLatin1();
+    const QByteArray second = signIn(device).json.value("token").toString().toLatin1();
+    const QByteArray third = signIn(device).json.value("token").toString().toLatin1();
+    QVERIFY(first != second && !third.isEmpty());
 
+    QCOMPARE(request("GET", "/v1/me").status, 401);
+    QCOMPARE(requestRaw("GET", "/v1/me", {}, {}, {{"Authorization", "Basic " + first}}).status, 401);
+    QCOMPARE(request("GET", "/v1/me", first + 'x').status, 401);
+
+    QCOMPARE(request("POST", "/v1/auth/sign-out", first).status, 204);
+    QCOMPARE(request("GET", "/v1/me", first).status, 401);
+    QCOMPARE(request("GET", "/v1/me", second).status, 200);
+
+    PgConnection connection = PgConnection::open(databaseUrl_);
+    QVERIFY(connection.execParams("UPDATE sessions SET expires_at = now() WHERE token_hash = sha256($1::bytea)", {second}).ok());
+    QCOMPARE(request("GET", "/v1/me", second).status, 401);
+    QVERIFY(challenge().contains("id"));
+    QVERIFY(connection.exec("UPDATE login_challenges SET expires_at = now()").ok());
+    CleanupSummary summary;
+    QVERIFY(runCleanup(connection, MediaStorage(mediaDir_.path()), &summary));
+    const QByteArray id = joined.json.value("account").toObject().value("id").toString().toLatin1();
+    QCOMPARE(connection.execParams("SELECT count(*) FROM sessions WHERE account_id = $1::uuid", {id}).value(0, 0), QStringLiteral("1"));
+    QCOMPARE(connection.exec("SELECT count(*) FROM login_challenges").value(0, 0), QStringLiteral("0"));
+
+    // Deleting the account forgets the nickname and key. The device may join again as someone new.
+    QCOMPARE(request("DELETE", "/v1/me", third).status, 204);
+    QCOMPARE(request("GET", "/v1/me", third).status, 401);
+    QCOMPARE(signIn(device).json.value("code").toString(), QStringLiteral("not_joined"));
+    PgResult left = connection.execParams(
+        "SELECT display_name, (SELECT count(*) FROM credentials WHERE account_id = a.id), (SELECT count(*) FROM sessions WHERE account_id = a.id) FROM accounts a WHERE id = $1::uuid", {id});
+    QCOMPARE(left.value(0, 0), QStringLiteral("Deleted account"));
+    QCOMPARE(left.value(0, 1), QStringLiteral("0"));
+    QCOMPARE(left.value(0, 2), QStringLiteral("0"));
+    const HttpResponse rejoined = join(device, serverInvitation(), "New start");
+    QCOMPARE(rejoined.status, 201);
+    QVERIFY(rejoined.json.value("account").toObject().value("id").toString().toLatin1() != id);
+}
+
+void IdentityRelationshipTests::unusedAccountsAreDeleted() {
+    const TestDevice returning;
+    const HttpResponse returned = join(returning, serverInvitation(), "Returning");
+    const auto lost = bootstrapUser(QStringLiteral("unused-lost"), QStringLiteral("Lost phone"));
+    const auto friendOfLost = bootstrapUser(QStringLiteral("unused-friend"), QStringLiteral("Friend"));
+    QVERIFY(returned.status == 201 && lost && friendOfLost && makeFriends(*lost, *friendOfLost));
+    QCOMPARE(sendMedia(lost->token, uuidForIndex(1).toLatin1(), friendOfLost->id, {}, false, makeImageBytes("png", 8, 6, Qt::blue), "image/png").status, 201);
+
+    PgConnection connection = PgConnection::open(databaseUrl_);
+    const QByteArray returningId = returned.json.value("account").toObject().value("id").toString().toLatin1();
+    const auto unusedFor = [&](const QByteArray& id, const QByteArray& age) {
+        return connection.execParams("UPDATE accounts SET created_at = now() - interval '1 year', last_used_at = now() - $2::interval WHERE id = $1::uuid", {id, age}).ok();
+    };
+    QVERIFY(unusedFor(lost->id.toLatin1(), "90 days") && unusedFor(returningId, "91 days"));
+    QVERIFY(unusedFor(friendOfLost->id.toLatin1(), "89 days 23 hours"));
+    QCOMPARE(signIn(returning).status, 200);
+
+    CleanupSummary summary;
+    QVERIFY(runCleanup(connection, MediaStorage(mediaDir_.path()), &summary));
+    QCOMPARE(summary.accountsRemoved, 1);
+    QCOMPARE(summary.jobsCompleted, 1);
+    QCOMPARE(request("GET", "/v1/me", lost->token).status, 401);
+    QCOMPARE(request("GET", "/v1/me", friendOfLost->token).status, 200);
+    QVERIFY(request("GET", "/v1/friends", friendOfLost->token).json.value("items").toArray().isEmpty());
+    QCOMPARE(signIn(returning).status, 200);
+}
+
+void IdentityRelationshipTests::serverAddress_data() {
+    QTest::addColumn<QString>("written");
+    QTest::addColumn<QString>("address");
+    QTest::newRow("plain") << "https://board.test" << "https://board.test";
+    QTest::newRow("slash and capitals") << " HTTPS://Board.Test/ " << "https://board.test";
+    QTest::newRow("standard port") << "https://board.test:443" << "https://board.test";
+    QTest::newRow("own port") << "http://127.0.0.1:8080/" << "http://127.0.0.1:8080";
+    QTest::newRow("no scheme") << "board.test" << "";
+    QTest::newRow("other scheme") << "ftp://board.test" << "";
+}
+
+void IdentityRelationshipTests::serverAddress() {
+    QFETCH(QString, written);
+    QFETCH(QString, address);
+    QCOMPARE(LoginService::normalizedUrl(written), address);
 }
 
 void IdentityRelationshipTests::invitationExpiryAndCancellation() {
@@ -1831,13 +1912,9 @@ void IdentityRelationshipTests::mediaProcessingAndStorage() {
         QVERIFY(badFile.write("not a directory") > 0);
         badFile.close();
     }
-    AuthConfig badAuthConfig;
-    badAuthConfig.issuer = issuer_;
-    badAuthConfig.audience = audience_;
-    badAuthConfig.publicKeyPem = publicKeyPem_;
     Api badApi(
         databaseUrl_,
-        badAuthConfig,
+        QString::fromLatin1(kServerUrl),
         QByteArrayLiteral("server-test-cursor-secret-0123456789"),
         badRootPath);
     QHttpServer badServer;
@@ -2345,10 +2422,6 @@ void IdentityRelationshipTests::picturesAreStoredSmaller() {
 }
 
 void IdentityRelationshipTests::sendingLimits() {
-    AuthConfig auth;
-    auth.issuer = issuer_;
-    auth.audience = audience_;
-    auth.publicKeyPem = publicKeyPem_;
     const QByteArray png = makeImageBytes("png", 8, 6, Qt::blue);
     const auto alice = bootstrapUser(QStringLiteral("limit-alice"), QStringLiteral("Alice"));
     const auto bob = bootstrapUser(QStringLiteral("limit-bob"), QStringLiteral("Bob"));
@@ -2360,7 +2433,7 @@ void IdentityRelationshipTests::sendingLimits() {
     const quint16 mainPort = port_;
     const auto restorePort = qScopeGuard([&]() { port_ = mainPort; });
     // Three posts, and room for two pictures.
-    Api api(databaseUrl_, auth, QByteArrayLiteral("server-test-cursor-secret-0123456789"), mediaDir_.path(), {3, 2 * pictureBytes});
+    Api api(databaseUrl_, QString::fromLatin1(kServerUrl), QByteArrayLiteral("server-test-cursor-secret-0123456789"), mediaDir_.path(), {3, 2 * pictureBytes});
     QHttpServer server;
     QVERIFY(api.registerRoutes(server));
     auto* tcpServer = new QTcpServer();

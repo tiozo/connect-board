@@ -98,12 +98,12 @@ apply_sql connect_board_race_test "$MIGRATION"
 apply_sql connect_board_race_test "$SCRIPT_DIR/acceptance_tx.sql"
 
 psql_exec connect_board_race_test -f - >/dev/null <<'SQL'
-INSERT INTO accounts (id, issuer, subject, email, display_name) VALUES
-    ('a1000000-0000-4000-8000-000000000001', 'https://id.example', 'race-inviter', 'ri@example.com', 'Race Inviter'),
-    ('b1000000-0000-4000-8000-000000000001', 'https://id.example', 'race-bob', 'rb@example.com', 'Race Bob'),
-    ('c1000000-0000-4000-8000-000000000001', 'https://id.example', 'race-carol', 'rc@example.com', 'Race Carol'),
-    ('a2000000-0000-4000-8000-000000000001', 'https://id.example', 'race-alice2', 'ra2@example.com', 'Race Alice Two'),
-    ('b2000000-0000-4000-8000-000000000001', 'https://id.example', 'race-bob2', 'rb2@example.com', 'Race Bob Two');
+INSERT INTO accounts (id, display_name) VALUES
+    ('a1000000-0000-4000-8000-000000000001', 'Race Inviter'),
+    ('b1000000-0000-4000-8000-000000000001', 'Race Bob'),
+    ('c1000000-0000-4000-8000-000000000001', 'Race Carol'),
+    ('a2000000-0000-4000-8000-000000000001', 'Race Alice Two'),
+    ('b2000000-0000-4000-8000-000000000001', 'Race Bob Two');
 
 INSERT INTO invitations (code, inviter_id) VALUES
     ('RACE-ONE', 'a1000000-0000-4000-8000-000000000001'),

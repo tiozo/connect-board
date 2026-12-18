@@ -1,8 +1,9 @@
 #pragma once
 
+#include "account.h"
 #include "api_result.h"
 #include "database.h"
-#include "identity.h"
+#include "login.h"
 #include "posts.h"
 
 #include <QByteArray>
@@ -21,19 +22,22 @@ struct ApiRequest {
 
 class Api {
 public:
-    Api(QString databaseUrl, AuthConfig authConfig, QByteArray cursorSecret, QString mediaRoot, SendLimits limits = {});
+    Api(QString databaseUrl, const QString& publicUrl, QByteArray cursorSecret, QString mediaRoot, SendLimits limits = {});
 
     bool validate(QString* error = nullptr) const;
     bool registerRoutes(QHttpServer& server);
 
 private:
-    std::optional<VerifiedIdentity> authenticate(const ApiRequest& request) const;
     bool resolveActiveAccount(
         const ApiRequest& request,
         PgConnection& connection,
         Account& account,
         ApiResult& error) const;
 
+    QHttpServerResponse handleCreateChallenge();
+    QHttpServerResponse handleJoin(const ApiRequest& request);
+    QHttpServerResponse handleSignIn(const ApiRequest& request);
+    QHttpServerResponse handleSignOut(const ApiRequest& request);
     QHttpServerResponse handleGetMe(const ApiRequest& request);
     QHttpServerResponse handleDeleteAccount(const ApiRequest& request);
     QHttpServerResponse handleCreateInvitation(const ApiRequest& request);
@@ -60,6 +64,6 @@ private:
     QString databaseUrl_;
     QByteArray cursorSecret_;
     QString mediaRoot_;
-    TokenVerifier verifier_;
+    LoginService login_;
     PostService posts_;
 };

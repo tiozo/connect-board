@@ -2,19 +2,49 @@ BEGIN;
 
 CREATE TABLE accounts (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    issuer text NOT NULL,
-    subject text NOT NULL,
-    email text NOT NULL,
+    -- A nickname the person picked. It is overwritten when the account is deleted.
     display_name text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
+    -- Last sign-in. Cleanup deletes accounts that stay unused.
+    last_used_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz,
-    CONSTRAINT accounts_provider_identity_key UNIQUE (issuer, subject),
-    CONSTRAINT accounts_issuer_not_blank CHECK (char_length(btrim(issuer)) > 0),
-    CONSTRAINT accounts_subject_not_blank CHECK (char_length(btrim(subject)) > 0),
-    CONSTRAINT accounts_email_not_blank CHECK (char_length(btrim(email)) > 0),
     CONSTRAINT accounts_display_name_length CHECK (char_length(display_name) BETWEEN 1 AND 100),
     CONSTRAINT accounts_deleted_after_created CHECK (deleted_at IS NULL OR deleted_at >= created_at)
 );
+
+CREATE INDEX accounts_last_used_idx ON accounts (last_used_at) WHERE deleted_at IS NULL;
+
+-- How an account proves who it is. The primary key allows one device per person.
+CREATE TABLE credentials (
+    account_id uuid PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    method text NOT NULL,
+    public_key bytea NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT credentials_method_check CHECK (method IN ('device_key')),
+    CONSTRAINT credentials_public_key_length_check CHECK (octet_length(public_key) BETWEEN 1 AND 1024),
+    CONSTRAINT credentials_public_key_unique UNIQUE (public_key)
+);
+
+-- Random values a device signs to prove it holds its key. Each is deleted when used.
+CREATE TABLE login_challenges (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    nonce bytea NOT NULL,
+    expires_at timestamptz NOT NULL DEFAULT (now() + interval '2 minutes'),
+    CONSTRAINT login_challenges_nonce_length_check CHECK (octet_length(nonce) = 32)
+);
+
+CREATE INDEX login_challenges_expires_at_idx ON login_challenges (expires_at);
+
+-- Only a hash is stored, so reading this table does not let anyone sign in.
+CREATE TABLE sessions (
+    token_hash bytea PRIMARY KEY,
+    account_id uuid NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    expires_at timestamptz NOT NULL DEFAULT (now() + interval '12 hours'),
+    CONSTRAINT sessions_token_hash_length_check CHECK (octet_length(token_hash) = 32)
+);
+
+CREATE INDEX sessions_account_id_idx ON sessions (account_id);
+CREATE INDEX sessions_expires_at_idx ON sessions (expires_at);
 
 CREATE TABLE media (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -93,7 +123,8 @@ CREATE INDEX media_purge_jobs_pending_due_idx
 CREATE TABLE invitations (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     code text NOT NULL,
-    inviter_id uuid NOT NULL REFERENCES accounts (id) ON DELETE RESTRICT,
+    -- Empty for a code made on the server, which lets someone join without adding a friend.
+    inviter_id uuid REFERENCES accounts (id) ON DELETE RESTRICT,
     acceptor_id uuid REFERENCES accounts (id) ON DELETE RESTRICT,
     created_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL DEFAULT (now() + interval '24 hours'),

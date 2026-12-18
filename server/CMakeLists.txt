@@ -5,6 +5,8 @@ find_package(PostgreSQL REQUIRED)
 find_package(OpenSSL REQUIRED)
 
 add_library(connectboard_server_lib STATIC
+    src/account.cpp
+    src/account.h
     src/api.cpp
     src/api.h
     src/api_result.h
@@ -14,8 +16,10 @@ add_library(connectboard_server_lib STATIC
     src/cursor.h
     src/database.cpp
     src/database.h
-    src/identity.cpp
-    src/identity.h
+    src/login.cpp
+    src/login.h
+    src/login_methods.cpp
+    src/login_methods.h
     src/media.cpp
     src/media.h
     src/media_processors.cpp
@@ -47,6 +51,10 @@ target_link_libraries(connectboard_server PRIVATE connectboard_server_lib)
 add_executable(connectboard_cleanup src/cleanup_main.cpp)
 set_target_properties(connectboard_cleanup PROPERTIES OUTPUT_NAME connectboard-cleanup)
 target_link_libraries(connectboard_cleanup PRIVATE connectboard_server_lib)
+
+add_executable(connectboard_invite src/invite_main.cpp)
+set_target_properties(connectboard_invite PROPERTIES OUTPUT_NAME connectboard-invite)
+target_link_libraries(connectboard_invite PRIVATE connectboard_server_lib)
 
 add_executable(connectboard_migrate src/migrate_main.cpp)
 set_target_properties(connectboard_migrate PROPERTIES OUTPUT_NAME connectboard-migrate)

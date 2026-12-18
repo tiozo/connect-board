@@ -3,7 +3,7 @@
 #include "api_result.h"
 #include "cursor.h"
 #include "database.h"
-#include "identity.h"
+#include "account.h"
 #include "media.h"
 
 #include <QByteArray>

@@ -1,6 +1,6 @@
 # Server integration checks (Steps 4-7)
 
-Implementation: Qt 6.8 HTTP server (`Qt6::HttpServer`) with QtGui image processing, libpq/PostgreSQL, and OpenSSL JWT verification.
+Implementation: Qt 6.8 HTTP server (`Qt6::HttpServer`) with QtGui image processing, libpq/PostgreSQL, and OpenSSL device key verification.
 Verified database: PostgreSQL 16.15 on x86_64-pc-linux-musl (Alpine 15.2.0), via `postgres:16-alpine`.
 Verification date: 2026-12-17.
 
@@ -18,14 +18,14 @@ On Windows with Git Bash:
 & "C:\Program Files\Git\bin\bash.exe" "tests/integration/server/run.sh"
 ```
 
-The script creates a disposable PostgreSQL network/container, applies `server/db/001_initial.sql`, builds the server test image from `tests/integration/server/Dockerfile`, runs `ctest`, and removes the disposable container and network on exit.
+The script creates a disposable PostgreSQL network/container, applies `server/db/001_initial.sql`, builds the server test image from `tests/integration/server/Dockerfile`, deals the test functions out to several parallel runs with a database each, and removes the disposable container and network on exit.
 
-The server binary requires `CB_DATABASE_URL`, `CB_AUTH_ISSUER`, `CB_AUTH_AUDIENCE`, `CB_AUTH_PUBLIC_KEY_FILE` or `CB_AUTH_PUBLIC_KEY_PEM`, `CB_CURSOR_SECRET` (at least 16 bytes), and `CB_MEDIA_ROOT`.
+The server binary requires `CB_DATABASE_URL`, `CB_PUBLIC_URL`, `CB_CURSOR_SECRET` (at least 16 bytes), and `CB_MEDIA_ROOT`.
 
 ## Covered behavior
 
-- Bearer JWT verification: RS256 signature, issuer, audience (including array audience), expiry, verified email, missing/malformed claims, and tampered signatures.
-- Account bootstrap through `GET /v1/me`, idempotent identity mapping, rejection of deleted-account tokens without recreating provider identity, and `DELETE /v1/me` deletion with invitation cancellation, friendship removal, post hiding, and media purge scheduling.
+- Device key login: joining with server and friend codes, one person per code, nickname rules, wrong keys, signatures made for another server, action or challenge, used and expired challenges, and only a hash of each session token stored.
+- Session expiry and sign-out, `DELETE /v1/me` erasing the nickname and key, canceling invitations, removing friendships and scheduling media purge, and deletion of accounts unused for 90 days.
 - Invitation creation, code format/redisplay, exact 24-hour expiry, non-consuming preview, acceptance, single-use rejection, cancellation, ownership checks, accepted-invitation cancellation rejection, self-invite rejection, and duplicate-friendship rejection.
 - Two connections exercised the production `acceptInvitation` handler: PostgreSQL confirmed blocking before expiry, the holder released after expiry, and the handler returned `410 invitation_unavailable` without consuming the invitation or creating a friendship.
 - Friendship listing/removal, directional block listing/creation/removal, idempotent blocks, self-block rejection, unknown-account handling, friendship termination on block, and suppressed blocked reads.
@@ -42,4 +42,4 @@ The server binary requires `CB_DATABASE_URL`, `CB_AUTH_ISSUER`, `CB_AUTH_AUDIENC
 
 ## Outcome
 
-`ctest` result: 1/1 test target passed (`server-identity-relationships`, 10 test cases, 0 failures).
+All 20 test functions pass (last run 2026-12-18).

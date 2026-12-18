@@ -152,22 +152,19 @@ ApiResult previewInvitation(PgConnection& connection, const Account& caller, con
     return jsonResult(200, body);
 }
 
-ApiResult acceptInvitation(PgConnection& connection, const Account& caller, const QString& code) {
-    PgTransaction transaction(connection);
-    if (!transaction.ok()) {
-        return internalErrorResult();
-    }
+namespace {
 
+// Leaves the transaction open; anything but 201 must be rolled back.
+ApiResult redeemInvitation(PgConnection& connection, const Account& caller, const QString& code, bool joining) {
     PgResult invitation = connection.execParams(
         QByteArrayLiteral("SELECT i.id::text, i.inviter_id::text, a.display_name, a.deleted_at IS NOT NULL, i.accepted_at IS NOT NULL, i.canceled_at IS NOT NULL "
-                          "FROM invitations i JOIN accounts a ON a.id = i.inviter_id "
+                          "FROM invitations i LEFT JOIN accounts a ON a.id = i.inviter_id "
                           "WHERE i.code = $1 AND i.expires_at > statement_timestamp() FOR UPDATE OF i"),
         {code.toUtf8()});
     if (!invitation.ok()) {
         return internalErrorResult();
     }
     if (invitation.rows() != 1) {
-        transaction.rollback();
         return invitationUnavailable();
     }
 
@@ -177,33 +174,35 @@ ApiResult acceptInvitation(PgConnection& connection, const Account& caller, cons
     if (isTrue(invitation.value(0, 3))
         || isTrue(invitation.value(0, 4))
         || isTrue(invitation.value(0, 5))) {
-        transaction.rollback();
+        return invitationUnavailable();
+    }
+    const bool madeOnServer = inviterId.isEmpty();
+    if (madeOnServer && !joining) {
         return invitationUnavailable();
     }
 
-    if (caller.id.compare(inviterId, Qt::CaseInsensitive) == 0) {
-        transaction.rollback();
-        return errorResult(422, QStringLiteral("self_invite"), QStringLiteral("You cannot accept your own invitation."));
-    }
+    if (!madeOnServer) {
+        if (caller.id.compare(inviterId, Qt::CaseInsensitive) == 0) {
+            return errorResult(422, QStringLiteral("self_invite"), QStringLiteral("You cannot accept your own invitation."));
+        }
 
-    bool blockOk = false;
-    if (blockExists(connection, caller.id, inviterId, &blockOk)) {
-        transaction.rollback();
-        return blockedPair();
-    }
-    if (!blockOk) {
-        return internalErrorResult();
-    }
+        bool blockOk = false;
+        if (blockExists(connection, caller.id, inviterId, &blockOk)) {
+            return blockedPair();
+        }
+        if (!blockOk) {
+            return internalErrorResult();
+        }
 
-    PgResult existing = connection.execParams(
-        QByteArrayLiteral("SELECT 1 FROM friendships WHERE account_low = LEAST($1::uuid, $2::uuid) AND account_high = GREATEST($1::uuid, $2::uuid)"),
-        {caller.id.toUtf8(), inviterId.toUtf8()});
-    if (!existing.ok()) {
-        return internalErrorResult();
-    }
-    if (existing.rows() > 0) {
-        transaction.rollback();
-        return alreadyFriends();
+        PgResult existing = connection.execParams(
+            QByteArrayLiteral("SELECT 1 FROM friendships WHERE account_low = LEAST($1::uuid, $2::uuid) AND account_high = GREATEST($1::uuid, $2::uuid)"),
+            {caller.id.toUtf8(), inviterId.toUtf8()});
+        if (!existing.ok()) {
+            return internalErrorResult();
+        }
+        if (existing.rows() > 0) {
+            return alreadyFriends();
+        }
     }
 
     // The initial filter rejects stale codes before pair checks, but the lock may have waited.
@@ -217,8 +216,11 @@ ApiResult acceptInvitation(PgConnection& connection, const Account& caller, cons
         return internalErrorResult();
     }
     if (updated.rows() != 1) {
-        transaction.rollback();
         return invitationUnavailable();
+    }
+
+    if (madeOnServer) {
+        return jsonResult(201, {});
     }
 
     PgResult friendship = connection.execParams(
@@ -226,13 +228,8 @@ ApiResult acceptInvitation(PgConnection& connection, const Account& caller, cons
         {caller.id.toUtf8(), inviterId.toUtf8()});
     if (!friendship.ok()) {
         if (friendship.sqlState() == QStringLiteral("23505")) {
-            transaction.rollback();
             return alreadyFriends();
         }
-        return internalErrorResult();
-    }
-
-    if (!transaction.commit()) {
         return internalErrorResult();
     }
 
@@ -241,6 +238,32 @@ ApiResult acceptInvitation(PgConnection& connection, const Account& caller, cons
     body.insert(QStringLiteral("friend"), accountSummary(inviterId, inviterDisplayName));
     body.insert(QStringLiteral("friendsSince"), friendship.value(0, 1));
     return jsonResult(201, body);
+}
+
+}
+
+ApiResult acceptInvitation(PgConnection& connection, const Account& caller, const QString& code) {
+    PgTransaction transaction(connection);
+    if (!transaction.ok()) {
+        return internalErrorResult();
+    }
+    const ApiResult result = redeemInvitation(connection, caller, code, false);
+    if (result.status != 201) {
+        transaction.rollback();
+        return result;
+    }
+    return transaction.commit() ? result : internalErrorResult();
+}
+
+ApiResult redeemInvitationToJoin(PgConnection& connection, const Account& joiner, const QString& code) {
+    return redeemInvitation(connection, joiner, code, true);
+}
+
+QString createServerInvitation(PgConnection& connection) {
+    PgResult created = connection.execParams(
+        QByteArrayLiteral("INSERT INTO invitations (code) VALUES ($1) RETURNING code"),
+        {generateInvitationCode().toUtf8()});
+    return created.ok() && created.rows() == 1 ? created.value(0, 0) : QString();
 }
 
 ApiResult cancelInvitation(PgConnection& connection, const Account& caller, const QString& invitationId) {

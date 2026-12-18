@@ -24,10 +24,10 @@ BEGIN
 END;
 $fn$;
 
-INSERT INTO accounts (id, issuer, subject, email, display_name) VALUES
-    ('10000000-0000-4000-8000-000000000001', 'https://id.example', 'seq-alice', 'seqa@example.com', 'Seq Alice'),
-    ('20000000-0000-4000-8000-000000000001', 'https://id.example', 'seq-bob', 'seqb@example.com', 'Seq Bob'),
-    ('30000000-0000-4000-8000-000000000001', 'https://id.example', 'seq-carol', 'seqc@example.com', 'Seq Carol');
+INSERT INTO accounts (id, display_name) VALUES
+    ('10000000-0000-4000-8000-000000000001', 'Seq Alice'),
+    ('20000000-0000-4000-8000-000000000001', 'Seq Bob'),
+    ('30000000-0000-4000-8000-000000000001', 'Seq Carol');
 
 INSERT INTO invitations (code, inviter_id, canceled_at)
 VALUES ('CANCEL-TEST', '10000000-0000-4000-8000-000000000001', now());
