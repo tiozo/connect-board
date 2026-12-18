@@ -7,9 +7,10 @@ that exercises it: **UI** (real screens, fake server), **client** (app logic, fa
 | ID | Requirement | Status | Verified by |
 |---|---|---|---|
 | F1 | Join with an invite code and a nickname; the device key is the login, with no email or password | Done; the key file on desktop is not encrypted | UI, client, end-to-end, server |
+| F1 | One invite link or QR code fills in the server and code, so a friend only types a nickname | Done on desktop; opening the app from the link needs the Android build | UI, client, end-to-end, server; QR and page checked by hand |
 | F1 | Sign in on launch, and renew an expired session unnoticed | Done | client, end-to-end |
 | F1 | Sign-out, or losing the account, clears private data and drafts | Done | UI, client |
-| F2 | Create, copy and cancel single-use 24-hour invite codes | Done (Copy button not tested) | end-to-end, server |
+| F2 | Create, copy and cancel single-use 24-hour invites | Done | UI, end-to-end, server |
 | F2 | See who sent a code before accepting it | Done | UI, end-to-end |
 | F3 | Send a note, JPEG, PNG or animated GIF to one friend | Done | UI, end-to-end |
 | F3 | Reject blank, too long, empty, unsupported or oversized content before sending | Done | UI, client |

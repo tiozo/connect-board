@@ -76,6 +76,9 @@ public:
     Q_INVOKABLE void fetchPost(const QString& postId);
     Q_INVOKABLE void fetchPreview(const QString& postId);
     Q_INVOKABLE void fetchMedia(const QString& postId);
+    // Reads a pasted invite link or plain code: { server, code }. The server is empty for a code.
+    Q_INVOKABLE QVariantMap readInvite(const QString& text) const;
+    Q_INVOKABLE QString inviteQrCode(const QString& code) const;
     // Describes a picked file: { ok, error, name, sizeBytes }.
     Q_INVOKABLE QVariantMap inspectAttachment(const QString& path) const;
     // Notes are limited by Unicode code points, not UTF-16 units.
@@ -162,6 +165,7 @@ private:
     void connectFailed(const QString& operation, const ApiReply& reply);
     void renewSession();
     void setJoined(bool joined);
+    QVariantMap invitationMap(const QJsonObject& object) const;
     static QVariantMap mediaMap(const QJsonValue& mediaValue);
     static QString formatTime(const QString& iso);
     static void insertExpiry(QVariantMap& post, const QJsonObject& source);

@@ -1,5 +1,7 @@
 #include "ApiClient.h"
 
+#include "InviteLink.h"
+
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -384,18 +386,32 @@ void ApiClient::loadInvitations()
             QVariantList items;
             const QJsonArray array = reply.json.value(QStringLiteral("items")).toArray();
             for (const QJsonValue& value : array) {
-                const QJsonObject object = value.toObject();
-                QVariantMap item;
-                item.insert(QStringLiteral("id"), object.value(QStringLiteral("id")).toString());
-                item.insert(QStringLiteral("code"), object.value(QStringLiteral("code")).toString());
-                item.insert(QStringLiteral("status"), object.value(QStringLiteral("status")).toString());
-                item.insert(QStringLiteral("createdAt"), object.value(QStringLiteral("createdAt")).toString());
-                item.insert(QStringLiteral("expiresAt"), formatTime(object.value(QStringLiteral("expiresAt")).toString()));
-                items.append(item);
+                items.append(invitationMap(value.toObject()));
             }
             invitations_ = items;
             emit invitationsChanged();
         });
+}
+
+QVariantMap ApiClient::invitationMap(const QJsonObject& object) const
+{
+    const QString code = object.value(QStringLiteral("code")).toString();
+    return {
+        {QStringLiteral("id"), object.value(QStringLiteral("id")).toString()},
+        {QStringLiteral("code"), code},
+        {QStringLiteral("link"), InviteLink{baseUrl_, code}.toString()},
+        {QStringLiteral("expiresAt"), formatTime(object.value(QStringLiteral("expiresAt")).toString())}};
+}
+
+QVariantMap ApiClient::readInvite(const QString& text) const
+{
+    const InviteLink invite = InviteLink::read(text);
+    return {{QStringLiteral("server"), invite.server}, {QStringLiteral("code"), invite.code}};
+}
+
+QString ApiClient::inviteQrCode(const QString& code) const
+{
+    return InviteLink{baseUrl_, code}.qrCode();
 }
 
 void ApiClient::createInvitation()
@@ -412,12 +428,7 @@ void ApiClient::createInvitation()
                 reportError(QStringLiteral("invitation-create"), reply);
                 return;
             }
-            QVariantMap item;
-            item.insert(QStringLiteral("id"), reply.json.value(QStringLiteral("id")).toString());
-            item.insert(QStringLiteral("code"), reply.json.value(QStringLiteral("code")).toString());
-            item.insert(QStringLiteral("status"), reply.json.value(QStringLiteral("status")).toString());
-            item.insert(QStringLiteral("createdAt"), reply.json.value(QStringLiteral("createdAt")).toString());
-            item.insert(QStringLiteral("expiresAt"), formatTime(reply.json.value(QStringLiteral("expiresAt")).toString()));
+            const QVariantMap item = invitationMap(reply.json);
             invitations_.prepend(item);
             emit invitationsChanged();
             emit invitationCreated(item.value(QStringLiteral("code")).toString());

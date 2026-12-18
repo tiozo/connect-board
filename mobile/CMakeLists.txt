@@ -2,7 +2,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Network Concurrent
 find_package(OpenSSL REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 
-qt_add_executable(connectboard src/main.cpp src/ApiClient.cpp src/ApiClient.h src/DeviceKey.cpp src/DeviceKey.h src/BoardModel.cpp src/BoardModel.h src/PostListModel.h)
+qt_add_executable(connectboard src/main.cpp src/ApiClient.cpp src/ApiClient.h src/DeviceKey.cpp src/DeviceKey.h src/InviteLink.cpp src/InviteLink.h third_party/qrcodegen/qrcodegen.cpp src/BoardModel.cpp src/BoardModel.h src/PostListModel.h)
 target_link_libraries(connectboard PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::Concurrent OpenSSL::Crypto)
 qt_add_qml_module(connectboard
     URI ConnectBoard
@@ -30,6 +30,9 @@ if(BUILD_TESTING AND NOT ANDROID)
         src/ApiClient.h
         src/DeviceKey.cpp
         src/DeviceKey.h
+        src/InviteLink.cpp
+        src/InviteLink.h
+        third_party/qrcodegen/qrcodegen.cpp
         src/BoardModel.cpp
         src/BoardModel.h
         src/PostListModel.h
@@ -46,6 +49,9 @@ if(BUILD_TESTING AND NOT ANDROID)
         src/ApiClient.h
         src/DeviceKey.cpp
         src/DeviceKey.h
+        src/InviteLink.cpp
+        src/InviteLink.h
+        third_party/qrcodegen/qrcodegen.cpp
         src/BoardModel.cpp
         src/BoardModel.h
         src/PostListModel.h

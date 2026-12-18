@@ -9,16 +9,23 @@ Item {
     property string previewedCode: ""
     property string inviteMessage: ""
     property bool inviteFailed: false
+    readonly property var invite: api.readInvite(codeField.text)
 
     function say(text, failed) {
         inviteMessage = text
         inviteFailed = failed
     }
+    function check() {
+        if (invite.server !== "" && invite.server !== api.baseUrl)
+            say("This invite is for another server: " + invite.server, true)
+        else
+            api.previewInvitation(invite.code)
+    }
 
     Connections {
         target: root.api
         function onInvitationPreviewed(ok, inviterName, expiresAt, code) {
-            if (!ok || code !== codeField.text.trim())
+            if (!ok || code !== root.invite.code)
                 return
             root.previewedCode = code
             root.say("Invite from " + inviterName + ", valid until " + expiresAt, false)
@@ -96,7 +103,7 @@ Item {
             Text {
                 width: parent.width
                 visible: root.api.friends.length === 0
-                text: "No friends yet. Share an invite code, or enter one you received."
+                text: "No friends yet. Send someone an invite, or enter one you received."
                 color: "#516962"
                 font.pixelSize: 15
                 wrapMode: Text.Wrap
@@ -135,21 +142,21 @@ Item {
                 }
             }
 
-            SectionTitle { text: "HAVE A CODE?" }
+            SectionTitle { text: "GOT AN INVITE?" }
             AppField {
                 id: codeField
                 objectName: "inviteCode"
                 width: parent.width
-                placeholderText: "Enter an invite code"
-                inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhPreferUppercase
-                Accessible.name: "Invite code"
+                placeholderText: "Paste an invite link or code"
+                inputMethodHints: Qt.ImhNoPredictiveText
+                Accessible.name: "Invite link or code"
                 onTextChanged: {
                     root.previewedCode = ""
                     root.say("", false)
                 }
                 onAccepted: {
-                    if (text.trim() !== "" && root.previewedCode === "")
-                        root.api.previewInvitation(text.trim())
+                    if (root.invite.code !== "" && root.previewedCode === "")
+                        root.check()
                 }
             }
             Text {
@@ -165,10 +172,10 @@ Item {
             AppButton {
                 objectName: "previewInvitation"
                 visible: root.previewedCode === ""
-                enabled: codeField.text.trim() !== ""
-                text: "Check code"
-                Accessible.name: "Check who sent this code"
-                onClicked: root.api.previewInvitation(codeField.text.trim())
+                enabled: root.invite.code !== ""
+                text: "Check invite"
+                Accessible.name: "Check who sent this invite"
+                onClicked: root.check()
             }
             AppButton {
                 objectName: "acceptInvitation"
@@ -178,10 +185,10 @@ Item {
                 onClicked: root.api.acceptInvitation(root.previewedCode)
             }
 
-            SectionTitle { text: "YOUR INVITE CODES" }
+            SectionTitle { text: "INVITE A FRIEND" }
             Text {
                 width: parent.width
-                text: "Each code works once and expires after 24 hours."
+                text: "Send the link in any chat, or let a friend scan the QR code. Each invite is for one person and expires after 24 hours."
                 color: "#516962"
                 wrapMode: Text.Wrap
             }
@@ -190,50 +197,73 @@ Item {
                 Rectangle {
                     id: inviteCard
                     required property var modelData
+                    property bool showingQr: false
                     width: parent.width
-                    height: 100
+                    height: inviteColumn.height + 24
                     radius: 12
                     color: "#ffffff"
-                    TextEdit {
-                        id: codeText
-                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
-                        text: inviteCard.modelData.code
-                        readOnly: true
-                        selectByMouse: true
-                        color: "#233c37"
-                        font { pixelSize: 17; bold: true }
-                        Accessible.name: "Invite code " + text
-                    }
-                    Text {
-                        anchors { left: codeText.left; right: inviteButtons.left; verticalCenter: inviteButtons.verticalCenter; rightMargin: 8 }
-                        text: "Until " + inviteCard.modelData.expiresAt
-                        color: "#516962"
-                        elide: Text.ElideRight
-                    }
-                    Row {
-                        id: inviteButtons
-                        anchors { right: parent.right; bottom: parent.bottom; margins: 10 }
+                    Column {
+                        id: inviteColumn
+                        x: 12; y: 12
+                        width: parent.width - 24
                         spacing: 8
-                        AppButton {
-                            text: "Copy"
-                            Accessible.name: "Copy invite code"
-                            onClicked: {
-                                codeText.selectAll()
-                                codeText.copy()
-                                codeText.deselect()
-                            }
+                        Image {
+                            objectName: "inviteQr"
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            visible: inviteCard.showingQr
+                            source: inviteCard.showingQr ? root.api.inviteQrCode(inviteCard.modelData.code) : ""
+                            width: Math.min(240, parent.width)
+                            height: width
+                            Accessible.name: "QR code with the invite link"
                         }
-                        AppButton {
-                            text: "Cancel"
-                            Accessible.name: "Cancel invite code"
-                            onClicked: root.api.cancelInvitation(inviteCard.modelData.id)
+                        TextEdit {
+                            id: linkText
+                            objectName: "inviteLink"
+                            width: parent.width
+                            text: inviteCard.modelData.link
+                            textFormat: TextEdit.PlainText
+                            wrapMode: TextEdit.WrapAnywhere
+                            readOnly: true
+                            selectByMouse: true
+                            color: "#233c37"
+                            font { pixelSize: 15; bold: true }
+                            Accessible.name: "Invite link " + text
+                        }
+                        Text {
+                            width: parent.width
+                            text: "Until " + inviteCard.modelData.expiresAt
+                            color: "#516962"
+                            elide: Text.ElideRight
+                        }
+                        Row {
+                            spacing: 8
+                            AppButton {
+                                objectName: "copyInvite"
+                                primary: true
+                                text: "Copy link"
+                                onClicked: {
+                                    linkText.selectAll()
+                                    linkText.copy()
+                                    linkText.deselect()
+                                }
+                            }
+                            AppButton {
+                                objectName: "toggleQr"
+                                text: inviteCard.showingQr ? "Hide QR" : "QR code"
+                                onClicked: inviteCard.showingQr = !inviteCard.showingQr
+                            }
+                            AppButton {
+                                text: "Cancel"
+                                Accessible.name: "Cancel invite"
+                                onClicked: root.api.cancelInvitation(inviteCard.modelData.id)
+                            }
                         }
                     }
                 }
             }
             AppButton {
                 objectName: "createInvitation"
-                text: "Create invite code"
+                text: "New invite"
                 onClicked: root.api.createInvitation()
             }
 

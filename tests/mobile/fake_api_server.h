@@ -200,6 +200,8 @@ private:
         } else if (request == QStringLiteral("DELETE /v1/blocks/") + bobId()) {
             blocked = false;
             send(socket, 204);
+        } else if (request == QStringLiteral("POST /v1/invitations")) {
+            send(socket, 201, QJsonObject{{QStringLiteral("id"), QStringLiteral("invite")}, {QStringLiteral("code"), QStringLiteral("CB-NEW")}, {QStringLiteral("expiresAt"), QStringLiteral("2030-01-01T00:00:00Z")}});
         } else if (request == QStringLiteral("GET /v1/invitations")) {
             send(socket, 200, QJsonObject{{QStringLiteral("items"), QJsonArray()}});
         } else if (request == QStringLiteral("POST /v1/invitations/preview")) {

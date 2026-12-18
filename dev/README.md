@@ -5,15 +5,15 @@ with Docker Desktop's WSL 2 backend.
 
 ```sh
 bash dev/run.sh server       # database and API on http://127.0.0.1:8080
-bash dev/run.sh invite       # prints a code for the first person
+bash dev/run.sh invite       # prints an invite link for the first person
 bash dev/run.sh app alice    # opens the app on Alice's device
 bash dev/run.sh app bob      # in a second terminal
 ```
 
 The first app build downloads Qt and can take 10 minutes or more.
 
-Join as Alice with the printed code. Then create a code under **Friends** and join with it as Bob,
-which also makes them friends.
+Join as Alice with the printed link. Then make a new invite under **Friends** and paste its link as
+Bob, which also makes them friends.
 
 - Any lowercase name works as a device. Each keeps its own login key in a Docker volume, so the
   next run signs in by itself.

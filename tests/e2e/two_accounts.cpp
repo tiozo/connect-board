@@ -1,5 +1,6 @@
 #include "ApiClient.h"
 #include "BoardModel.h"
+#include "InviteLink.h"
 
 #include <QColor>
 #include <QImage>
@@ -20,7 +21,9 @@ class TwoAccountsTest : public QObject {
 
         bool join(const QString& code, const QString& nickname)
         {
-            api.join(qEnvironmentVariable("CB_E2E_URL"), code, nickname);
+            // Server invites arrive as a link, like a friend would receive.
+            const InviteLink invite = InviteLink::read(code);
+            api.join(invite.server.isEmpty() ? qEnvironmentVariable("CB_E2E_URL") : invite.server, invite.code, nickname);
             return QTest::qWaitFor([this]() { return api.signedIn() && settled(); }, 10000);
         }
         bool settled() const { return !board.loading() && !sent.loading(); }
@@ -75,6 +78,7 @@ private slots:
     void joinWithServerCode()
     {
         QVERIFY(files.isValid());
+        QVERIFY(qEnvironmentVariable("CB_E2E_CODE").startsWith(qEnvironmentVariable("CB_E2E_URL") + QStringLiteral("/join#")));
         QVERIFY2(alice.join(qEnvironmentVariable("CB_E2E_CODE"), QStringLiteral("Alice")), qPrintable(alice.api.lastError()));
         QCOMPARE(alice.api.displayName(), QStringLiteral("Alice"));
         QCOMPARE(alice.board.count(), 0);

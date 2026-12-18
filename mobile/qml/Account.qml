@@ -10,14 +10,17 @@ Item {
     // A device that joined one server can still join another with a code from there.
     property bool usingCode: false
     readonly property bool joining: !api.joined || usingCode
+    // A pasted link names its server. Only a plain code needs the address typed in.
+    readonly property var invite: api.readInvite(codeField.text)
+    readonly property string server: joining && invite.server !== "" ? invite.server : serverField.text.trim()
     signal closeRequested()
 
     function submit() {
         notice = ""
         if (joining)
-            api.join(serverField.text, codeField.text, nicknameField.text)
+            api.join(server, invite.code, nicknameField.text)
         else
-            api.signIn(serverField.text)
+            api.signIn(server)
     }
 
     Connections {
@@ -73,23 +76,25 @@ Item {
                 width: parent.width
                 spacing: 12
                 visible: !root.api.signedIn
-                Text { text: "Server"; color: "#516962" }
-                AppField {
-                    id: serverField
-                    objectName: "server"
-                    width: parent.width
-                    text: root.api.baseUrl !== "" ? root.api.baseUrl : root.defaultServer
-                    inputMethodHints: Qt.ImhUrlCharactersOnly
-                    Accessible.name: "Server address"
-                }
-                Text { visible: root.joining; text: "Invite code"; color: "#516962" }
+                Text { visible: root.joining; text: "Invite link or code"; color: "#516962" }
                 AppField {
                     id: codeField
                     objectName: "joinCode"
                     visible: root.joining
                     width: parent.width
-                    inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhPreferUppercase
-                    Accessible.name: "Invite code"
+                    placeholderText: "Paste what your friend sent you"
+                    inputMethodHints: Qt.ImhNoPredictiveText
+                    Accessible.name: "Invite link or code"
+                }
+                Text { visible: serverField.visible; text: "Server"; color: "#516962" }
+                AppField {
+                    id: serverField
+                    objectName: "server"
+                    visible: !root.joining || (root.invite.code !== "" && root.invite.server === "")
+                    width: parent.width
+                    text: root.api.baseUrl !== "" ? root.api.baseUrl : root.defaultServer
+                    inputMethodHints: Qt.ImhUrlCharactersOnly
+                    Accessible.name: "Server address"
                 }
                 Text { visible: root.joining; text: "Nickname"; color: "#516962" }
                 AppField {
@@ -115,8 +120,8 @@ Item {
                         id: connect
                         objectName: "connect"
                         primary: true
-                        enabled: !root.api.connecting && serverField.text.trim() !== ""
-                            && (!root.joining || (codeField.text.trim() !== "" && nicknameField.text.trim() !== ""))
+                        enabled: !root.api.connecting && root.server !== ""
+                            && (!root.joining || (root.invite.code !== "" && nicknameField.text.trim() !== ""))
                         text: root.api.connecting ? "Connecting…" : root.joining ? "Join" : "Sign in"
                         onClicked: root.submit()
                     }
@@ -130,7 +135,7 @@ Item {
                 AppButton {
                     objectName: "useCode"
                     visible: root.api.joined && !root.api.connecting
-                    text: root.usingCode ? "Sign in with this device" : "Use an invite code"
+                    text: root.usingCode ? "Sign in with this device" : "Use another invite"
                     onClicked: root.usingCode = !root.usingCode
                 }
             }

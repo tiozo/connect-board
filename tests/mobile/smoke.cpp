@@ -2,6 +2,8 @@
 #include "BoardModel.h"
 #include "fake_api_server.h"
 
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTemporaryDir>
@@ -107,12 +109,17 @@ private slots:
         QCOMPARE(screen(), QStringLiteral("account"));
         item("server")->setProperty("text", server.url());
         QVERIFY(!item("connect")->isEnabled() && !shown("useCode"));
+        // A link brings its own server address; a plain code needs one.
+        QVERIFY(!shown("server"));
         item("joinCode")->setProperty("text", QStringLiteral("BAD"));
         item("nickname")->setProperty("text", QStringLiteral("Alice"));
+        QVERIFY(shown("server"));
         QVERIFY(click("connect"));
         QTRY_VERIFY(item("accountError")->property("text").toString().contains(QStringLiteral("no longer available")));
         QCOMPARE(item("nickname")->property("text").toString(), QStringLiteral("Alice"));
-        item("joinCode")->setProperty("text", QStringLiteral("GOOD-CODE"));
+        item("server")->setProperty("text", QStringLiteral("http://wrong.invalid"));
+        item("joinCode")->setProperty("text", QString(QStringLiteral("Join me! ") + server.url() + QStringLiteral("/join#GOOD-CODE")));
+        QVERIFY(!shown("server"));
         QVERIFY(click("connect"));
         QTRY_COMPARE(item("grid")->property("count").toInt(), 24);
         QCOMPARE(screen(), QStringLiteral("board"));
@@ -186,12 +193,26 @@ private slots:
         QVERIFY(click("previewInvitation"));
         QTRY_VERIFY(item("inviteMessage")->property("text").toString().contains(QStringLiteral("no longer available")));
         QVERIFY(!shown("acceptInvitation"));
-        item("inviteCode")->setProperty("text", QStringLiteral("GOOD-CODE"));
+        item("inviteCode")->setProperty("text", QStringLiteral("https://elsewhere.test/join#GOOD-CODE"));
+        QVERIFY(click("previewInvitation"));
+        QVERIFY(item("inviteMessage")->property("text").toString().contains(QStringLiteral("https://elsewhere.test")));
+        item("inviteCode")->setProperty("text", QString(server.url() + QStringLiteral("/join#GOOD-CODE")));
         QVERIFY(click("previewInvitation"));
         QTRY_VERIFY(shown("acceptInvitation"));
         QVERIFY(item("inviteMessage")->property("text").toString().contains(QStringLiteral("Bob")));
         item("inviteCode")->setProperty("text", QStringLiteral("OTHER"));
         QVERIFY(!shown("acceptInvitation"));
+    }
+
+    void shareInvite()
+    {
+        api->createInvitation();
+        QTRY_VERIFY(shown("copyInvite"));
+        QVERIFY(click("copyInvite"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString(server.url() + QStringLiteral("/join#CB-NEW")));
+        QVERIFY(!shown("inviteQr"));
+        QVERIFY(click("toggleQr"));
+        QTRY_VERIFY(shown("inviteQr") && item("inviteQr")->property("status").toInt() == 1);
     }
 
     void composeClearsDraftAfterSending()

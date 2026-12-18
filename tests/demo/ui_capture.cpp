@@ -590,8 +590,7 @@ int captureDemo(QObject* root, ApiClient* api, BoardModel* board, BoardModel* se
         qWarning() << "capture: could not open the join screen";
         return 1;
     }
-    window->findChild<QQuickItem*>(QStringLiteral("server"))->setProperty("text", QStringLiteral("https://board.example"));
-    window->findChild<QQuickItem*>(QStringLiteral("joinCode"))->setProperty("text", QStringLiteral("DEMO-7K2P"));
+    window->findChild<QQuickItem*>(QStringLiteral("joinCode"))->setProperty("text", QStringLiteral("https://board.example/join#DEMO-7K2P"));
     window->findChild<QQuickItem*>(QStringLiteral("nickname"))->setProperty("text", QStringLiteral("Alice"));
     pump(200);
     if (!saveScreenshot(window, outputDir, QStringLiteral("10-join.png"))) {
@@ -720,6 +719,38 @@ int captureDemo(QObject* root, ApiClient* api, BoardModel* board, BoardModel* se
     }
     pump(250);
     if (!saveScreenshot(window, outputDir, QStringLiteral("05-friends.png"))) {
+        return 1;
+    }
+    auto* qr = window->findChild<QQuickItem*>(QStringLiteral("toggleQr"));
+    if (!qr) {
+        // Repeater items are only reachable through the visual tree.
+        const std::function<QQuickItem*(QQuickItem*)> search = [&search](QQuickItem* parent) -> QQuickItem* {
+            if (parent->objectName() == QStringLiteral("toggleQr")) {
+                return parent;
+            }
+            for (QQuickItem* child : parent->childItems()) {
+                if (QQuickItem* found = search(child)) {
+                    return found;
+                }
+            }
+            return nullptr;
+        };
+        qr = search(window->contentItem());
+    }
+    if (!qr) {
+        qWarning() << "capture: no invite to show";
+        return 1;
+    }
+    QMetaObject::invokeMethod(qr, "clicked");
+    for (QQuickItem* parent = qr; parent; parent = parent->parentItem()) {
+        if (parent->inherits("QQuickFlickable")) {
+            pump(200);
+            parent->setProperty("contentY", parent->property("contentHeight").toReal() - parent->height());
+            break;
+        }
+    }
+    pump(300);
+    if (!saveScreenshot(window, outputDir, QStringLiteral("11-invite-qr.png"))) {
         return 1;
     }
 

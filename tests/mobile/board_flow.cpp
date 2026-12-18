@@ -1,5 +1,6 @@
 #include "ApiClient.h"
 #include "BoardModel.h"
+#include "InviteLink.h"
 #include "fake_api_server.h"
 
 #include <QImage>
@@ -433,6 +434,27 @@ private slots:
         QVERIFY(!client.api.joined() && !client.api.connecting());
         QVERIFY(client.api.lastError().contains(QStringLiteral("no longer has an account")));
         QVERIFY(!ApiClient(client.folder.path()).joined());
+    }
+
+    void inviteLinks_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("server");
+        QTest::addColumn<QString>("code");
+        QTest::newRow("link") << "https://board.test/join#CB-1" << "https://board.test" << "CB-1";
+        QTest::newRow("inside a message") << "Join me: https://Board.test/join#CB-1. See you!" << "https://board.test" << "CB-1";
+        QTest::newRow("own port") << "http://10.0.0.2:8080/join#CB-1" << "http://10.0.0.2:8080" << "CB-1";
+        QTest::newRow("code") << "  CB-1 " << "" << "CB-1";
+        QTest::newRow("another page") << "https://board.test/about#CB-1" << "" << "https://board.test/about#CB-1";
+        QTest::newRow("nothing") << "" << "" << "";
+    }
+
+    void inviteLinks()
+    {
+        QFETCH(QString, text);
+        const InviteLink invite = InviteLink::read(text);
+        QTEST(invite.server, "server");
+        QTEST(invite.code, "code");
     }
 
     void serverAddress()
