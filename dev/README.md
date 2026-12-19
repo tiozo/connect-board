@@ -36,15 +36,25 @@ Needs Android 9 or newer on a 64-bit phone, connected with Google's `adb`. Set `
 it isn't on the `PATH`, and `ANDROID_SERIAL` if `adb devices` lists more than one entry.
 
 ```sh
-bash dev/run.sh apk          # builds dev/.android/connect-board.apk
-adb install -r dev/.android/connect-board.apk
+bash dev/run.sh apk          # builds dev/.android/connect-board-test.apk
+adb install -r dev/.android/connect-board-test.apk
 bash dev/run.sh phone        # starts the server for the phone and prints an invite link
 ```
 
 - Building accepts the [Android SDK license](https://developer.android.com/studio/terms).
-- Keep `dev/.android/test.keystore`. Android only updates an app signed with the same key.
+- The test build is its own app, called "Board test". It sits next to the real app and has its own login.
 - The phone reaches the server through `adb`, so run `phone` again after reconnecting.
-- These builds allow plain http and are for testing only.
+- It allows plain http and is for testing only.
+
+## Build the app for friends
+
+```sh
+bash dev/run.sh release      # builds dev/.android/connect-board.apk, which allows only https
+```
+
+- Raise `QT_ANDROID_VERSION_CODE` in `mobile/CMakeLists.txt` for every new version.
+- Keep copies of `dev/.android/release.keystore` and `release.password` in a safe place, never in Git.
+  Without both, friends can't update: they must reinstall, which loses their accounts.
 
 ## Tests
 

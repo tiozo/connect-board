@@ -28,8 +28,25 @@ disappears for both of you after 24 hours.
 
 ```sh
 docker build --pull -f deploy/Dockerfile -t connect-board-server:dev .   # server
-bash dev/run.sh apk                                                      # Android app
+bash dev/run.sh release                                                  # Android app
 ```
+
+### Automatic builds
+
+GitLab builds the Android app for every commit (`.gitlab-ci.yml`). On a protected branch it also signs
+the app, ready to install: **Build > Artifacts**, or the `sign` job. Files are kept for 30 days. Each
+build gets a higher version number, so it installs over the one before.
+
+GitLab needs this once:
+
+1. **Settings > Repository > Protected branches:** `main`, which only maintainers may push to.
+2. **Settings > CI/CD > Variables**, both *protected*, *masked* and hidden:
+   - `ANDROID_KEYSTORE_BASE64`: `dev/.android/release.keystore` as one line of base64
+   - `ANDROID_KEYSTORE_PASSWORD`: the contents of `dev/.android/release.password`
+3. Keep the project private. Anyone who can change a protected branch can get the signing key.
+
+The first build on `main` also prepares the build tools, which takes much longer. Later builds reuse
+them until their versions change.
 
 ## Tests
 
@@ -63,6 +80,8 @@ code, and the app's Java libraries were not scanned.
 | The app was signed in a container with network access | Signing runs without a network |
 | A failed backup could look complete | Only a finished backup gets its final name |
 | The server used the database as its administrator | A login that can only read and change rows |
+| The app allowed plain http | The release allows only https. Test builds are a separate app |
+| The app's signing password was in the code | A new random password, kept outside the repository |
 | A changed backup could pass as real | `age` encryption, which refuses any change. Only the server has the key |
 | Invitations were kept forever, so the server remembered who invited whom | Finished invitations are deleted within 15 minutes and left out of backups |
 
@@ -72,8 +91,6 @@ code, and the app's Java libraries were not scanned.
 |---|---|---|
 | Debian has no fix yet for 176 advisories in the server image. One is critical (CVE-2026-6653, libxml2), in a library the server code does not call. | Low | Rebuild and scan every month |
 | The device key is a plain file in the app's private storage | Medium | Move it to the Android Keystore |
-| The Android app allows plain http | High once public | Turn off when the server has https |
-| The Android test key's password is in `mobile/android/sign.sh` | High once public | Use a private release key |
 | Backups are on the same disk as the data | Medium | Copy them to another computer |
 | The database image has serious advisories in `gosu` and BusyBox. The home setup never runs `gosu`, and the database cannot be reached from outside. | Low | Pull the image every month |
 | Gradle's downloaded libraries are not checked against checksums | Low | Turn on Gradle dependency verification |
@@ -94,6 +111,6 @@ code, and the app's Java libraries were not scanned.
    - Copy backups to another computer
 2. Test the Qt 6.12.1 build on a phone
 3. Android Keystore for the device key, and invite links that open the app
-4. Release build: own signing key, no plain http, download on the welcome page
+4. Download of the app on the welcome page
 5. Invite the first friend
 6. Try an iPhone build

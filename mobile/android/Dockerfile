@@ -75,14 +75,8 @@ RUN sed -i 's|^distributionUrl=.*|distributionUrl=file\\:///opt/gradle-9.5.1-bin
 FROM toolchain AS build
 COPY CMakeLists.txt /src/
 COPY mobile /src/mobile
-RUN --mount=type=cache,target=/root/.gradle \
-    cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_TOOLCHAIN_FILE=/opt/qt/6.12.1/android_arm64_v8a/lib/cmake/Qt6/qt.toolchain.cmake \
-        -DQT_HOST_PATH=/opt/qt/6.12.1/gcc_64 \
-        -DCB_ANDROID_OPENSSL=/opt/openssl \
-    && cmake --build /build --target apk \
-    && mkdir /app \
-    && cp /build/mobile/android-build/build/outputs/apk/release/*-unsigned.apk /app/unsigned.apk
+ARG CB_RELEASE=no
+RUN --mount=type=cache,target=/root/.gradle bash /src/mobile/android/build.sh /src "$CB_RELEASE"
 
 FROM toolchain
 COPY --from=build /app /app

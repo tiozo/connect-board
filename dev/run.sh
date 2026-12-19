@@ -21,17 +21,25 @@ case "${1:-}" in
         "${ADB:-adb}" reverse "tcp:${CB_DEV_PORT:-8080}" "tcp:${CB_DEV_PORT:-8080}"
         docker compose -f dev/compose.yaml exec -T server connectboard-invite
         ;;
-    apk)
-        # dev/.android keeps the test signing key, so a new build installs over the old one.
+    apk | release)
+        # dev/.android keeps the signing keys, so a new build installs over the old one.
         mkdir -p dev/.android
         output="$DEV_DIR/.android"
         if command -v cygpath >/dev/null 2>&1; then
             output="$(cygpath -w "$output")"
         fi
-        docker build -f mobile/android/Dockerfile -t connect-board-android:dev .
+        kind=test
+        release=no
+        app=connect-board-test.apk
+        if [ "$1" = release ]; then
+            kind=release
+            release=yes
+            app=connect-board.apk
+        fi
+        docker build -f mobile/android/Dockerfile --build-arg "CB_RELEASE=$release" -t "connect-board-android:$kind" .
         # No network, because the signing key is in there.
-        docker run --rm --network none -v "$output:/out" connect-board-android:dev
-        echo "App: dev/.android/connect-board.apk"
+        docker run --rm --network none -v "$output:/out" "connect-board-android:$kind" bash /usr/local/bin/sign "$kind"
+        echo "App: dev/.android/$app"
         ;;
     invite)
         docker compose -f dev/compose.yaml exec -T server connectboard-invite
@@ -72,7 +80,7 @@ case "${1:-}" in
         done
         ;;
     *)
-        echo "usage: dev/run.sh server | phone | invite | app <name> | apk | stop | reset" >&2
+        echo "usage: dev/run.sh server | phone | invite | app <name> | apk | release | stop | reset" >&2
         exit 2
         ;;
 esac

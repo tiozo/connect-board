@@ -1,3 +1,6 @@
+# Android only installs an update with a higher number. GitLab counts it up for every build.
+set(CB_VERSION_CODE 3 CACHE STRING "Android version number")
+
 find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Network Concurrent)
 if(ANDROID)
     # Android has no OpenSSL of its own, so the app carries these.
@@ -28,7 +31,7 @@ if(ANDROID)
         QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android/package"
         # From 35 on, Android draws the app under the status bar, which the screens do not handle yet.
         QT_ANDROID_TARGET_SDK_VERSION 34
-        QT_ANDROID_VERSION_CODE 2
+        QT_ANDROID_VERSION_CODE "${CB_VERSION_CODE}"
         QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
         QT_ANDROID_EXTRA_LIBS "${OPENSSL_CRYPTO_LIBRARY};${OPENSSL_SSL_LIBRARY}")
 endif()
