@@ -7,6 +7,8 @@ disappears for both of you after 24 hours.
 - **Little is stored.** The server keeps nicknames, friendships, invitations and public keys. Posts
   are deleted after 24 hours and never backed up. Invitations are deleted once used.
 
+**Just want to use the app?** Read the [user guide](docs/user-guide.md).
+
 | Folder | What it holds |
 |---|---|
 | `mobile/` | The app (Qt 6, C++ and QML), including the Android build |
