@@ -9,7 +9,7 @@ workflow:
 variables:
   TOOLCHAIN: $CI_REGISTRY_IMAGE/android-toolchain:latest
 
-# Qt, the Android tools and OpenSSL. Slow, so it only runs when their versions change.
+# Qt, the Android tools and OpenSSL. Slow, so it stops early when these versions were built before.
 toolchain:
   stage: toolchain
   image: docker:29-cli
@@ -17,13 +17,16 @@ toolchain:
   timeout: 2h
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes: [mobile/android/Dockerfile, tools/aqt-requirements.txt]
   variables:
     DOCKER_TLS_CERTDIR: /certs
   script:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-    - docker build -f mobile/android/Dockerfile --target toolchain -t "$TOOLCHAIN" .
+    - VERSIONS="$CI_REGISTRY_IMAGE/android-toolchain:$(cat mobile/android/Dockerfile tools/aqt-requirements.txt | sha256sum | cut -c1-16)"
+    - if docker manifest inspect "$VERSIONS" >/dev/null 2>&1; then echo "The tools are ready."; exit 0; fi
+    - docker build -f mobile/android/Dockerfile --target toolchain -t "$TOOLCHAIN" -t "$VERSIONS" .
     - docker push "$TOOLCHAIN"
+    # Last, so a failed upload is tried again.
+    - docker push "$VERSIONS"
 
 # Never uses the signing key.
 build:
