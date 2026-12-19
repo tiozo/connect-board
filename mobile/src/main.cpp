@@ -4,6 +4,7 @@
 #include <QQmlApplicationEngine>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QSurfaceFormat>
 #include <QTemporaryDir>
 
 #ifdef BOARD_SMOKE_TEST
@@ -13,6 +14,13 @@ int captureDemo(QObject *root, ApiClient *api, BoardModel *board, BoardModel *se
 
 int main(int argc, char **argv)
 {
+#ifdef Q_OS_ANDROID
+    // Otherwise finished frames queue up and the screen trails the finger. On a Galaxy A15 this
+    // took a frame from 70 to 54 ms. Android itself still prevents torn frames.
+    QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+    format.setSwapInterval(0);
+    QSurfaceFormat::setDefaultFormat(format);
+#endif
     QGuiApplication app(argc, argv);
     app.setApplicationName("ConnectBoard");
     QString folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
