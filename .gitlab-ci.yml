@@ -1,0 +1,59 @@
+# Builds the Android app for every commit. Commits on a protected branch are also signed, and give
+# the app that friends install. README.md lists the settings this needs in GitLab.
+stages: [toolchain, build, sign]
+
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+variables:
+  TOOLCHAIN: $CI_REGISTRY_IMAGE/android-toolchain:latest
+
+# Qt, the Android tools and OpenSSL. Slow, so it only runs when their versions change.
+toolchain:
+  stage: toolchain
+  image: docker:29-cli
+  services: ["docker:29-dind"]
+  timeout: 2h
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: [mobile/android/Dockerfile, tools/aqt-requirements.txt]
+  variables:
+    DOCKER_TLS_CERTDIR: /certs
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker build -f mobile/android/Dockerfile --target toolchain -t "$TOOLCHAIN" .
+    - docker push "$TOOLCHAIN"
+
+# Never uses the signing key.
+build:
+  stage: build
+  image: $TOOLCHAIN
+  needs:
+    - job: toolchain
+      optional: true
+  script:
+    - export CB_VERSION_CODE=$((100 + CI_PIPELINE_IID))
+    - bash mobile/android/build.sh "$CI_PROJECT_DIR" yes
+    - cp /app/unsigned.apk .
+  artifacts:
+    paths: [unsigned.apk]
+    expire_in: 1 day
+
+sign:
+  stage: sign
+  image: $TOOLCHAIN
+  needs: [build]
+  rules:
+    - if: $CI_COMMIT_REF_PROTECTED == "true"
+  script:
+    - umask 077
+    - mkdir -p /app /out
+    - mv unsigned.apk /app/
+    - echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /out/release.keystore
+    - echo "$ANDROID_KEYSTORE_PASSWORD" > /out/release.password
+    - bash mobile/android/sign.sh release
+    - cp /out/connect-board.apk "connect-board-$((100 + CI_PIPELINE_IID)).apk"
+  artifacts:
+    paths: ["connect-board-*.apk"]
+    expire_in: 30 days
