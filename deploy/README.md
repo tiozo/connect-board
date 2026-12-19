@@ -1,5 +1,8 @@
 # Connect Board staging and recovery runbook (Steps 10-12)
 
+> **The real server is the home server: see [home/README.md](home/README.md).** The Kubernetes steps
+> below are kept for learning. They still use one database login for everything.
+
 This directory contains the K3s manifests, server image build, backup/restore scripts, and operational checklist. Staging deployment, HTTPS verification, load testing from a second machine, encrypted-at-rest confirmation, restore rehearsal, and pilot release are environment gates that require the target K3s cluster.
 
 ## Build and load the image
@@ -16,7 +19,7 @@ docker save connect-board-server:staging | k3s ctr images import -
 
 For a registry, push `connect-board-server:staging` and update `deploy/k8s/kustomization.yaml`.
 
-The image contains `connectboard-server`, `connectboard-cleanup`, `connectboard-migrate`, `connectboard-invite`, `connect-board-backup`, and `connect-board-restore`. The server runs as UID 10001 with media under `/var/lib/connect-board/media`.
+The image contains `connectboard-server`, `connectboard-cleanup`, `connectboard-migrate`, `connectboard-invite`, `connect-board-backup`, `connect-board-restore`, and `connect-board-test-restore`. The server runs as UID 10001 with media under `/var/lib/connect-board/media`.
 
 Optional server settings: `CB_DAILY_POST_LIMIT` (default 100) and `CB_DAILY_MEDIA_BYTES` (default 209715200) set how much one account may send in any 24 hours.
 
@@ -53,7 +56,7 @@ kubectl -n connect-board create secret generic connect-board-server \
   --from-literal=CB_PUBLIC_URL='https://api.connect-board.example' \
   --from-literal=CB_CURSOR_SECRET='<at-least-16-random-bytes>'
 kubectl -n connect-board create secret generic connect-board-backup-key \
-  --from-file=backup-key='<backup-key-file>'
+  --from-literal=backup-key='<AGE-SECRET-KEY line from age-keygen>'
 kubectl create secret tls connect-board-tls -n connect-board \
   --cert='<fullchain.pem>' --key='<privkey.pem>'
 ```
@@ -81,7 +84,7 @@ Everyone else joins with a link or QR code from a friend. `GET /join` is the pag
 - Logs: run `kubectl -n connect-board logs deployment/connect-board-server` and job logs; confirm no bearer tokens, note text, post bodies, credentials, storage keys, or public signed URLs are logged. The server only logs startup/error status without request content.
 - Load: run `tests/load/k6_notes.js` from a second client machine following `tests/load/README.md` (50 accounts, 10 MiB attachment, heavy GIF, pagination during concurrent inserts, cleanup timing).
 - Encryption at rest: confirm the K3s storage class/volume backing PostgreSQL, media, backups, and any snapshot copy encrypts data at rest; record the volume/encryption evidence in the release ticket.
-- Backups: confirm the daily backup CronJob writes encrypted `.dump.enc` files with SHA-256 sidecars and that backup access is limited to the backup secret/PVC.
+- Backups: confirm the daily backup CronJob writes encrypted `.dump.age` files and that backup access is limited to the backup secret/PVC.
 
 ## Recovery rehearsal (Step 11)
 
@@ -100,17 +103,17 @@ Restore into a fresh PostgreSQL instance:
 kubectl -n connect-board run postgres-restore --rm -it --restart=Never \
   --image=postgres:17-alpine --env='POSTGRES_PASSWORD=<restore-password>' -- \
   psql --version
-# Copy the encrypted dump + .sha256 sidecar and the backup key into a restore pod or local tools container, then:
+# Copy the encrypted dump and the backup key into a restore pod or local tools container, then:
 CB_DATABASE_URL='postgresql://connectboard:<restore-password>@<fresh-pg-host>:5432/connect_board' \
-BACKUP_FILE='./backup-export/connect-board-<stamp>.dump.enc' \
-BACKUP_KEY_FILE='./backup-key' \
+BACKUP_FILE='./backup-export/connect-board-<stamp>.dump.age' \
+BACKUP_KEY='<AGE-SECRET-KEY line>' \
 deploy/scripts/restore.sh
 ```
 
 After restore, point a separately built API at the restored database and an empty media volume, then verify:
 
-- Account, friendship, block and invitation counts match expectations.
-- `posts`, `media` and `media_purge_jobs` are empty. Live posts are lost in a restore by design.
+- Account, friendship and block counts match expectations.
+- `posts`, `media`, `media_purge_jobs` and `invitations` are empty. Live posts are lost in a restore by design.
 - Deleted accounts remain inaccessible, and a new post with a picture can be sent and read.
 - Start with an empty media volume.
 

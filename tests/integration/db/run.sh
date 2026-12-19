@@ -3,9 +3,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-MIGRATION="$REPO_ROOT/server/db/001_initial.sql"
 CONTAINER="connect-board-db-test-$$"
 TMP_DIR="$(mktemp -d)"
+MIGRATION="$TMP_DIR/schema.sql"
+{ echo "BEGIN;"; cat "$REPO_ROOT"/server/db/*.sql; echo "COMMIT;"; } > "$MIGRATION"
 
 cleanup() {
     docker rm -f "$CONTAINER" >/dev/null 2>&1 || true

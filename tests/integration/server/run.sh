@@ -31,8 +31,8 @@ if ! docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U postgres -d connect_
     exit 1
 fi
 
-docker exec -i "$PG_CONTAINER" psql -U postgres -d connect_board_test -v ON_ERROR_STOP=1 -f - \
-    < "$REPO_ROOT/server/db/001_initial.sql" >/dev/null
+{ cat "$REPO_ROOT"/server/db/*.sql; echo "ALTER ROLE connectboard_app LOGIN PASSWORD 'test';"; } \
+    | docker exec -i "$PG_CONTAINER" psql -U postgres -d connect_board_test -v ON_ERROR_STOP=1 -f - >/dev/null
 
 (
     cd "$REPO_ROOT"
@@ -60,8 +60,9 @@ for shard in $(seq 0 $((SHARDS - 1))); do
     done
     [ "${#picked[@]}" -gt 0 ] || continue
     docker exec "$PG_CONTAINER" createdb -U postgres -T connect_board_test "shard_$shard"
+    # The tests use the server's limited login, which proves that it is allowed enough.
     MSYS_NO_PATHCONV=1 docker run --rm --network "$NETWORK" \
-        -e CB_DATABASE_URL="postgresql://postgres:test@postgres:5432/shard_$shard" \
+        -e CB_DATABASE_URL="postgresql://connectboard_app:test@postgres:5432/shard_$shard" \
         connect-board-server-test timeout 120 "$PROGRAM" "${picked[@]}" > "$LOGS/$shard.log" 2>&1 &
     PIDS+=("$!")
 done

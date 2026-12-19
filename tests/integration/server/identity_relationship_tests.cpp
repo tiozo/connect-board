@@ -42,6 +42,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -197,6 +198,8 @@ private slots:
     void invitationJoinsOnlyOnePerson();
     void sessionsEnd();
     void unusedAccountsAreDeleted();
+    void finishedInvitationsAreDeleted();
+    void healthTellsWhenSomethingIsWrong();
     void welcomePageOpens();
     void requestLimitsCount();
     void requestLimitsOverHttp();
@@ -758,6 +761,50 @@ void IdentityRelationshipTests::unusedAccountsAreDeleted() {
     QCOMPARE(request("GET", "/v1/me", friendOfLost->token).status, 200);
     QVERIFY(request("GET", "/v1/friends", friendOfLost->token).json.value("items").toArray().isEmpty());
     QCOMPARE(signIn(returning).status, 200);
+}
+
+void IdentityRelationshipTests::finishedInvitationsAreDeleted() {
+    const auto inviter = bootstrapUser(QStringLiteral("finished-inviter"), QStringLiteral("Inviter"));
+    const auto friendOfInviter = bootstrapUser(QStringLiteral("finished-friend"), QStringLiteral("Friend"));
+    QVERIFY(inviter && friendOfInviter && makeFriends(*inviter, *friendOfInviter));
+    QString canceledId;
+    QVERIFY(!createInvitationCode(inviter->token, &canceledId).isEmpty());
+    QCOMPARE(request("DELETE", "/v1/invitations/" + canceledId, inviter->token).status, 204);
+    const QString open = createInvitationCode(inviter->token);
+
+    PgConnection connection = PgConnection::open(databaseUrl_);
+    QVERIFY(connection.execParams("INSERT INTO invitations (code, inviter_id, created_at, expires_at) "
+        "VALUES ('finished-expired', $1::uuid, now() - interval '24 hours', now())", {inviter->id.toLatin1()}).ok());
+    CleanupSummary summary;
+    QVERIFY(runCleanup(connection, MediaStorage(mediaDir_.path()), &summary));
+    PgResult left = connection.execParams("SELECT code FROM invitations WHERE inviter_id = $1::uuid", {inviter->id.toLatin1()});
+    QCOMPARE(left.rows(), 1);
+    QCOMPARE(left.value(0, 0), open);
+    QCOMPARE(request("GET", "/v1/friends", inviter->token).json.value("items").toArray().size(), 1);
+}
+
+void IdentityRelationshipTests::healthTellsWhenSomethingIsWrong() {
+    const HttpResponse healthy = request("GET", "/health");
+    QCOMPARE(healthy.status, 200);
+    QCOMPARE(healthy.raw, QByteArrayLiteral("ok"));
+
+    PgConnection connection = PgConnection::open(databaseUrl_);
+    QVERIFY(DiskHasSpace(mediaDir_.path(), 1).passes(connection));
+    QVERIFY(!DiskHasSpace(mediaDir_.path(), std::numeric_limits<qint64>::max()).passes(connection));
+    QVERIFY(!DiskHasSpace(QStringLiteral("/missing"), 1).passes(connection));
+    QVERIFY(!isHealthy(QStringLiteral("postgresql://nobody@127.0.0.1:1/none"), {}));
+
+    const auto sender = bootstrapUser(QStringLiteral("health-sender"), QStringLiteral("Sender"));
+    const auto recipient = bootstrapUser(QStringLiteral("health-recipient"), QStringLiteral("Recipient"));
+    QVERIFY(sender && recipient && makeFriends(*sender, *recipient));
+    QCOMPARE(sendNote(sender->token, uuidForIndex(1).toLatin1(), recipient->id, QStringLiteral("Late")).status, 201);
+    QVERIFY(connection.execParams("UPDATE posts SET created_at = now() - interval '26 hours' WHERE sender_id = $1::uuid", {sender->id.toLatin1()}).ok());
+    const HttpResponse late = request("GET", "/health");
+    QCOMPARE(late.status, 503);
+    QCOMPARE(late.raw, QByteArrayLiteral("not ok"));
+    CleanupSummary summary;
+    QVERIFY(runCleanup(connection, MediaStorage(mediaDir_.path()), &summary));
+    QCOMPARE(request("GET", "/health").status, 200);
 }
 
 void IdentityRelationshipTests::welcomePageOpens() {

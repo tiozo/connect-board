@@ -16,6 +16,8 @@ add_library(connectboard_server_lib STATIC
     src/cursor.h
     src/database.cpp
     src/database.h
+    src/health.cpp
+    src/health.h
     src/login.cpp
     src/login.h
     src/login_methods.cpp

@@ -96,6 +96,16 @@ public:
     }
 };
 
+// A used invitation would otherwise keep who invited whom, even after the friendship ends.
+class FinishedInvitations final : public CleanupTask {
+public:
+    bool run(PgConnection& connection, CleanupSummary*, QString* error) const override {
+        return connection.execParams(QByteArrayLiteral(
+                   "DELETE FROM invitations WHERE accepted_at IS NOT NULL OR canceled_at IS NOT NULL OR expires_at <= now()")).ok()
+            || fail(error, QStringLiteral("Unable to delete finished invitations."));
+    }
+};
+
 class AbandonedUploads final : public CleanupTask {
 public:
     bool run(PgConnection& connection, CleanupSummary*, QString* error) const override {
@@ -196,6 +206,7 @@ bool runCleanup(PgConnection& connection, const MediaStorage& storage, CleanupSu
     tasks.push_back(std::make_unique<ExpiredPosts>());
     tasks.push_back(std::make_unique<UnusedAccounts>());
     tasks.push_back(std::make_unique<ExpiredLogins>());
+    tasks.push_back(std::make_unique<FinishedInvitations>());
     tasks.push_back(std::make_unique<AbandonedUploads>());
     tasks.push_back(std::make_unique<PurgeFiles>(storage));
     for (const auto& task : tasks) {

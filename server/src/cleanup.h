@@ -12,7 +12,7 @@ struct CleanupSummary {
     int orphanFilesRemoved = 0;
 };
 
-// Deletes expired posts, accounts unused for 90 days and expired logins, then the files of
+// Deletes expired posts, accounts unused for 90 days, expired logins and finished invitations, then the files of
 // everything waiting in media_purge_jobs. Cost depends on
 // how much has expired, not on how much is stored, so it can run often. Files that cannot be
 // removed stay queued; the rest of the queue is still processed and the call reports failure.

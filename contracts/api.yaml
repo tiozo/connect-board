@@ -93,6 +93,8 @@ servers:
 security:
   - bearerAuth: []
 tags:
+  - name: Server
+    description: Whether the server works.
   - name: Login
     description: Joining, signing in, and signing out with a device key.
   - name: Account
@@ -106,6 +108,30 @@ tags:
   - name: Posts
     description: Sending, listing, reading, previewing, hiding, and retracting private posts and media.
 paths:
+  /health:
+    get:
+      tags:
+        - Server
+      summary: Tell whether the server works
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: The database answers, old posts are being deleted and the disk has space.
+          content:
+            text/plain:
+              schema:
+                type: string
+                enum: [ok]
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: Something is wrong. The answer does not say what.
+          content:
+            text/plain:
+              schema:
+                type: string
+                enum: [not ok]
   /v1/auth/challenges:
     post:
       tags:

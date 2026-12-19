@@ -262,7 +262,8 @@ Api::Api(QString databaseUrl, const QString& publicUrl, QByteArray cursorSecret,
     , login_(publicUrl)
     , posts_(cursorSecret_, mediaRoot_, limits)
     , requestLimits_(std::move(requestLimits))
-    , clientAddress_(std::move(clientAddress)) {}
+    , clientAddress_(std::move(clientAddress))
+    , healthChecks_(defaultHealthChecks(mediaRoot_)) {}
 
 bool Api::validate(QString* error) const {
     if (cursorSecret_.size() < 16) {
@@ -294,6 +295,14 @@ bool Api::registerRoutes(QHttpServer& server) {
     server.setConfiguration(configuration);
 
     bool ok = true;
+
+    ok = server.route(
+        QStringLiteral("/health"),
+        QHttpServerRequest::Method::Get,
+        [this](const QHttpServerRequest& request) -> QFuture<QHttpServerResponse> {
+            const ApiRequest captured = captureRequest(request);
+            return QtConcurrent::run([this, captured]() { return handleHealth(captured); });
+        }) != nullptr && ok;
 
     ok = server.route(
         QStringLiteral("/join"),
@@ -590,6 +599,17 @@ QHttpServerResponse Api::toResponse(const ApiResult& result) {
         response.setHeaders(std::move(headers));
     }
     return response;
+}
+
+// Anyone may ask, so the answer does not say what is wrong.
+QHttpServerResponse Api::handleHealth(const ApiRequest& request) {
+    if (const auto limited = overLimit(request.info)) {
+        return toResponse(*limited);
+    }
+    const bool healthy = isHealthy(databaseUrl_, healthChecks_);
+    ApiResult result = binaryResult(healthy ? 200 : 503, QByteArrayLiteral("text/plain; charset=utf-8"), healthy ? "ok" : "not ok");
+    result.headers = {{QByteArrayLiteral("Cache-Control"), QByteArrayLiteral("no-store")}};
+    return toResponse(result);
 }
 
 QHttpServerResponse Api::handleWelcomePage(const ApiRequest& request) {

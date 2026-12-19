@@ -42,14 +42,14 @@ spec:
               env:
                 - name: BACKUP_DIR
                   value: /var/backups/connect-board
-                - name: BACKUP_KEY_FILE
-                  value: /etc/connect-board/backup-key/backup-key
+                - name: BACKUP_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: connect-board-backup-key
+                      key: backup-key
               volumeMounts:
                 - name: backups
                   mountPath: /var/backups/connect-board
-                - name: backup-key
-                  mountPath: /etc/connect-board/backup-key
-                  readOnly: true
               resources:
                 requests:
                   cpu: 100m
@@ -61,10 +61,3 @@ spec:
             - name: backups
               persistentVolumeClaim:
                 claimName: connect-board-backups
-            - name: backup-key
-              secret:
-                secretName: connect-board-backup-key
-                items:
-                  - key: backup-key
-                    path: backup-key
-                defaultMode: 0440

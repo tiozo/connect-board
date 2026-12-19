@@ -18,7 +18,7 @@ On Windows with Git Bash:
 & "C:\Program Files\Git\bin\bash.exe" "tests/integration/server/run.sh"
 ```
 
-The script creates a disposable PostgreSQL network/container, applies `server/db/001_initial.sql`, builds the server test image from `tests/integration/server/Dockerfile`, deals the test functions out to several parallel runs with a database each, and removes the disposable container and network on exit.
+The script creates a disposable PostgreSQL network/container, applies the files in `server/db/`, builds the server test image from `tests/integration/server/Dockerfile`, deals the test functions out to several parallel runs with a database each, and removes the disposable container and network on exit.
 
 The server binary requires `CB_DATABASE_URL`, `CB_PUBLIC_URL`, `CB_CURSOR_SECRET` (at least 16 bytes), and `CB_MEDIA_ROOT`.
 

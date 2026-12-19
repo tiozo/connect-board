@@ -1,6 +1,6 @@
 # Database integration checks (Step 3)
 
-Schema: `server/db/001_initial.sql` (single atomic transaction).
+Schema: the files in `server/db/`, applied in one transaction.
 Verified database: PostgreSQL 17.12, via `postgres:17-alpine`.
 Verification date: 2026-12-18.
 

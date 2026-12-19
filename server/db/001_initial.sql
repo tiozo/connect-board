@@ -1,4 +1,4 @@
-BEGIN;
+-- connectboard-migrate runs each file here once, in order and in its own transaction.
 
 CREATE TABLE accounts (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -192,5 +192,3 @@ CREATE INDEX posts_received_feed_idx ON posts (recipient_id, created_at DESC, id
 CREATE INDEX posts_sent_feed_idx ON posts (sender_id, created_at DESC, id DESC);
 -- Lets cleanup read only expired posts, oldest first.
 CREATE INDEX posts_created_at_idx ON posts (created_at);
-
-COMMIT;

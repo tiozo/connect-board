@@ -3,6 +3,7 @@
 #include "account.h"
 #include "api_result.h"
 #include "database.h"
+#include "health.h"
 #include "login.h"
 #include "posts.h"
 #include "request_limits.h"
@@ -40,6 +41,7 @@ private:
         Account& account,
         ApiResult& error) const;
 
+    QHttpServerResponse handleHealth(const ApiRequest& request);
     QHttpServerResponse handleWelcomePage(const ApiRequest& request);
     QHttpServerResponse handleCreateChallenge(const ApiRequest& request);
     QHttpServerResponse handleJoin(const ApiRequest& request);
@@ -75,4 +77,5 @@ private:
     PostService posts_;
     RequestLimits requestLimits_;
     ClientAddress clientAddress_;
+    HealthChecks healthChecks_;
 };

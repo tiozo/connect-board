@@ -7,9 +7,10 @@ services:
       POSTGRES_USER: connectboard
       POSTGRES_PASSWORD: dev-only
       POSTGRES_DB: connect_board
+      APP_DB_PASSWORD: dev-only
     volumes:
       # The image runs these files once, when the data volume is first created.
-      - ../server/db:/docker-entrypoint-initdb.d:ro
+      - ../deploy/home/database:/docker-entrypoint-initdb.d:ro
       - database:/var/lib/postgresql/data
     healthcheck:
       # Over TCP on purpose: the temporary init server only listens on a socket.
@@ -18,16 +19,27 @@ services:
       timeout: 3s
       retries: 30
 
-  server:
+  migrate:
     build: &build
       context: ..
       dockerfile: deploy/Dockerfile
     image: connect-board-server:dev
+    command: ["connectboard-migrate"]
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      CB_DATABASE_URL: &database postgresql://connectboard:dev-only@postgres:5432/connect_board
+      CB_DATABASE_URL: postgresql://connectboard:dev-only@postgres:5432/connect_board
+
+  server:
+    build: *build
+    image: connect-board-server:dev
+    depends_on: &ready
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      # The limited login, as on the real server.
+      CB_DATABASE_URL: &database postgresql://connectboard_app:dev-only@postgres:5432/connect_board
       # The address the app containers use. Devices sign it, so it must match what the app shows.
       CB_PUBLIC_URL: ${CB_DEV_URL:-http://server:8080}
       CB_CURSOR_SECRET: dev-only-cursor-secret
@@ -42,9 +54,7 @@ services:
     build: *build
     image: connect-board-server:dev
     init: true
-    depends_on:
-      postgres:
-        condition: service_healthy
+    depends_on: *ready
     environment:
       CB_DATABASE_URL: *database
     command: ["sh", "-c", "while true; do connectboard-cleanup --orphans; sleep 900; done"]

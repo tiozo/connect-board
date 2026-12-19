@@ -21,7 +21,7 @@ spec:
           imagePullPolicy: IfNotPresent
           command:
             - /usr/local/bin/connectboard-migrate
-            - /usr/local/share/connect-board/001_initial.sql
+            - /usr/local/share/connect-board/db
           envFrom:
             - secretRef:
                 name: connect-board-server

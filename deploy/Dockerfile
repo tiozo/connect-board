@@ -31,19 +31,23 @@ RUN cmake -S . -B /build -GNinja -DBUILD_MOBILE=OFF -DBUILD_SERVER=ON -DBUILD_TE
 FROM debian:trixie-slim
 # The upgrade adds security fixes that are newer than the base image.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-       ca-certificates libpq5 libssl3t64 postgresql-client openssl \
+       ca-certificates libpq5 libssl3t64 postgresql-client age \
        libglib2.0-0t64 libegl1 libgl1 libx11-6 libxkbcommon0 libfreetype6 libfontconfig1 libdbus-1-3 \
        libgssapi-krb5-2 libbrotli1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=qt /runtime /opt/qt/6.12.1/gcc_64
 COPY --from=build /build/server/connectboard-server /build/server/connectboard-cleanup /build/server/connectboard-migrate /build/server/connectboard-invite /usr/local/bin/
 RUN useradd --system --uid 10001 --home-dir /var/lib/connect-board connectboard \
-    && install -d -o connectboard -g connectboard -m 0750 /var/lib/connect-board/media
-COPY server/db/001_initial.sql /usr/local/share/connect-board/001_initial.sql
+    && install -d -o connectboard -g connectboard -m 0750 /var/lib/connect-board/media /var/lib/connect-board/backups
+COPY server/db /usr/local/share/connect-board/db
 COPY deploy/scripts/backup.sh /usr/local/bin/connect-board-backup
 COPY deploy/scripts/restore.sh /usr/local/bin/connect-board-restore
-RUN chmod 0755 /usr/local/bin/connect-board-backup /usr/local/bin/connect-board-restore
-ENV CB_MEDIA_ROOT=/var/lib/connect-board/media
+COPY deploy/scripts/test-restore.sh /usr/local/bin/connect-board-test-restore
+RUN chmod 0755 /usr/local/bin/connect-board-*
+ENV LANG=C.UTF-8 \
+    CB_MEDIA_ROOT=/var/lib/connect-board/media \
+    CB_MIGRATIONS=/usr/local/share/connect-board/db \
+    BACKUP_DIR=/var/lib/connect-board/backups
 VOLUME /var/lib/connect-board/media
 USER 10001
 EXPOSE 8080

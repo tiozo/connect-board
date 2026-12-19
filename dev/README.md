@@ -20,7 +20,8 @@ Bob, which also makes them friends.
 - To send pictures, put them in `dev/attachments/`. The file picker shows that folder as
   `/root/attachments`.
 - Posts disappear after 24 hours. A cleanup service deletes them, as in production.
-- The database is set up only once. After a change to `server/db/001_initial.sql`, run `reset`.
+- Database changes go in a new file in `server/db/`. The next `server` run applies it. Data from
+  before 19 December 2026 needs one `reset`.
 
 ```sh
 bash dev/run.sh stop         # keeps the data
