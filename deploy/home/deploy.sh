@@ -16,8 +16,8 @@ remote() { "${ssh[@]}" "$host" "$@"; }
 docker build -f deploy/Dockerfile -t "connect-board-server:$version" .
 echo "Sending version $version"
 docker save "connect-board-server:$version" | gzip -1 | remote 'sudo docker load'
-# git archive sends exactly the committed files.
-git archive --format=tar HEAD:deploy/home | remote 'sudo bash -euc "
+# Sends exactly the committed files. Git on Windows would otherwise change their line endings.
+git -c core.autocrlf=false archive --format=tar HEAD:deploy/home | remote 'sudo bash -euc "
     rm -rf /opt/connect-board.new
     install -d -m 0755 /opt/connect-board /opt/connect-board.new
     tar -x --no-same-owner -C /opt/connect-board.new
