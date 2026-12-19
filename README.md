@@ -5,14 +5,14 @@ disappears for both of you after 24 hours.
 
 - **No passwords or email.** Your device holds the login key. You join with a friend's invite link.
 - **Little is stored.** The server keeps nicknames, friendships, invitations and public keys. Posts
-  are deleted after 24 hours and never backed up.
+  are deleted after 24 hours and never backed up. Invitations are deleted once used.
 
 | Folder | What it holds |
 |---|---|
 | `mobile/` | The app (Qt 6, C++ and QML), including the Android build |
 | `server/` | The API server and database schema (C++, PostgreSQL) |
 | `contracts/` | The API description |
-| `deploy/` | Server image, backup and restore |
+| `deploy/` | Server image, backup and restore, and the [home server](deploy/home/README.md) |
 | `dev/` | Running everything on one computer: see [dev/README.md](dev/README.md) |
 | `docs/` | [Requirements](docs/requirements.md) and screenshots |
 | `tests/` | Automated tests |
@@ -37,13 +37,15 @@ bash dev/run.sh apk                                                      # Andro
 bash tests/integration/server/run.sh    # server
 bash tests/integration/db/run.sh        # database rules
 bash tests/integration/backup/run.sh    # backup and restore
+bash tests/integration/home/run.sh      # rehearses the home server, after the other builds
 bash tests/e2e/run.sh                   # two app clients against a real server
 docker build -f tests/mobile/Dockerfile -t connect-board-mobile-test . && docker run --rm connect-board-mobile-test
 ```
 
 ## Security tracking
 
-Last check: **18 December 2026**. The server image was scanned with Trivy 0.77.0. Qt and OpenSSL in
+Last check: **19 December 2026**. The server image was scanned with Trivy: nothing serious has a fix
+that is missing. Qt and OpenSSL in
 the Android app were compared with their official advisories. This is not a review of the app's own
 code, and the app's Java libraries were not scanned.
 
@@ -60,6 +62,9 @@ code, and the app's Java libraries were not scanned.
 | The Qt download tool's own packages were not checked | Fixed versions with checksums in `tools/aqt-requirements.txt` |
 | The app was signed in a container with network access | Signing runs without a network |
 | A failed backup could look complete | Only a finished backup gets its final name |
+| The server used the database as its administrator | A login that can only read and change rows |
+| A changed backup could pass as real | `age` encryption, which refuses any change. Only the server has the key |
+| Invitations were kept forever, so the server remembered who invited whom | Finished invitations are deleted within 15 minutes and left out of backups |
 
 ### Open
 
@@ -69,9 +74,8 @@ code, and the app's Java libraries were not scanned.
 | The device key is a plain file in the app's private storage | Medium | Move it to the Android Keystore |
 | The Android app allows plain http | High once public | Turn off when the server has https |
 | The Android test key's password is in `mobile/android/sign.sh` | High once public | Use a private release key |
-| The server logs in to the database as its administrator | Medium | Give it a limited login |
-| Backups are encrypted, but someone who can write to the backup folder could change one and its checksum | Medium | Use encryption that detects changes, such as `age` |
-| Invitations are never deleted | Privacy | Add a cleanup task |
+| Backups are on the same disk as the data | Medium | Copy them to another computer |
+| The database image has serious advisories in `gosu` and BusyBox. The home setup never runs `gosu`, and the database cannot be reached from outside. | Low | Pull the image every month |
 | Gradle's downloaded libraries are not checked against checksums | Low | Turn on Gradle dependency verification |
 | Base images follow a version name, not an exact fingerprint | Low | Decide together with the monthly rebuild |
 
@@ -85,11 +89,9 @@ code, and the app's Java libraries were not scanned.
 ## Next steps
 
 1. Home server setup
-   - Decide: operating system, public address, disk encryption and what to back up
-   - Limited database login, tamper-proof backups, deleting old backups and invitations
-   - Database updates that can run twice safely, and a health check
-   - Compose file for the home server, tried on the PC first
-   - Prepare the machine, turn on https, and measure the speed with real photos
+   - Install the server on the machine, then turn on https and measure the speed with real photos
+   - An outside check of `/health` that alerts your phone
+   - Copy backups to another computer
 2. Test the Qt 6.12.1 build on a phone
 3. Android Keystore for the device key, and invite links that open the app
 4. Release build: own signing key, no plain http, download on the welcome page

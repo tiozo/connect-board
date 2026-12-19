@@ -1,0 +1,10 @@
+[Unit]
+Description=Check every week that the newest backup works
+
+[Timer]
+Unit=connect-board@test-restore.service
+OnCalendar=Sun *-*-* 04:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

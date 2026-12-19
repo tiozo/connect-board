@@ -1,0 +1,10 @@
+[Unit]
+Description=Connect Board: %i
+Requires=docker.service
+After=docker.service
+ConditionPathExists=/opt/connect-board/version
+
+[Service]
+Type=oneshot
+ExecStart=/opt/connect-board/connect-board.sh %i
+TimeoutStartSec=10min

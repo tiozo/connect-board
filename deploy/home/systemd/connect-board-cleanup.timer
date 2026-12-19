@@ -1,0 +1,11 @@
+[Unit]
+Description=Delete expired posts every 15 minutes
+
+[Timer]
+Unit=connect-board@cleanup.service
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
